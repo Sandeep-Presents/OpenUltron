@@ -90,6 +90,7 @@ def test_voice_check_takes_raw_pcm(tmp_path, monkeypatch):
     assert got == [32000]  # resampled to 16 kHz
     voice_id._owner.cache_clear()
 
+
 def test_voice_check_stops_reading_when_upload_exceeds_limit(monkeypatch):
     import asyncio
 
