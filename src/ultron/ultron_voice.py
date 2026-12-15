@@ -15,7 +15,11 @@ import threading
 
 import numpy as np
 
-VOICE = os.environ.get("ULTRON_VOICE", "en-US-ChristopherNeural")
+# ULTRON_LANG=fr picks a French default voice; ULTRON_VOICE still wins.
+_LANG_VOICES = {"fr": "fr-FR-HenriNeural"}
+VOICE = os.environ.get("ULTRON_VOICE") or _LANG_VOICES.get(
+    os.environ.get("ULTRON_LANG", "en").strip().lower()[:2], "en-US-ChristopherNeural"
+)
 PITCH = os.environ.get("ULTRON_PITCH", "-12Hz")
 RATE = os.environ.get("ULTRON_RATE", "-6%")
 # Hindi (Devanagari) read by an English voice comes out mangled: it gets a Hindi voice.

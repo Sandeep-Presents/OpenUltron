@@ -3,14 +3,57 @@
 from __future__ import annotations
 
 import logging
+import socket
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Tuple
+from urllib.parse import urlparse
 
 from ultron.core.config import UltronConfig
 from ultron.core.registry import EngineRegistry
 from ultron.engine._base import InferenceEngine
 
 logger = logging.getLogger(__name__)
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+# A live loopback listener accepts in well under a millisecond. On Windows a
+# refused loopback connect only fails after ~2 s of SYN retries, per address,
+# and ``localhost`` resolves to both ::1 and 127.0.0.1: each dead engine port
+# used to cost ~4 s of discovery. Bound that wait instead.
+_LOOPBACK_CONNECT_TIMEOUT = 0.1
+
+
+def _loopback_port_closed(engine: Any) -> bool:
+    """True when *engine* targets a loopback port that nothing listens on.
+
+    Engines without a string ``_host`` and non-loopback hosts return False,
+    so their normal ``health()`` check decides.
+    """
+    host_url = getattr(engine, "_host", None)
+    if not isinstance(host_url, str) or not host_url:
+        return False
+    try:
+        parsed = urlparse(host_url if "://" in host_url else f"http://{host_url}")
+        hostname = parsed.hostname
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError:
+        return False
+    if hostname not in _LOOPBACK_HOSTS:
+        return False
+    if hostname in ("localhost", "0.0.0.0"):
+        addresses: Tuple[str, ...] = ("127.0.0.1", "::1")
+    else:
+        addresses = (hostname,)
+    for address in addresses:
+        family = socket.AF_INET6 if ":" in address else socket.AF_INET
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as sock:
+                sock.settimeout(_LOOPBACK_CONNECT_TIMEOUT)
+                if sock.connect_ex((address, port)) == 0:
+                    return False
+        except OSError:
+            continue
+    return True
+
 
 # Map registry keys to config host attribute (None = no host arg)
 _HOST_MAP: Dict[str, str | None] = {
@@ -137,6 +180,8 @@ def discover_engines(config: UltronConfig) -> List[Tuple[str, InferenceEngine]]:
     def _probe(key: str) -> Tuple[str, InferenceEngine] | None:
         try:
             engine = _make_engine(key, config)
+            if _loopback_port_closed(engine):
+                return None
             if engine.health():
                 return (key, engine)
         except Exception as exc:

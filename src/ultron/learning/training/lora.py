@@ -8,6 +8,7 @@ dataclass works without any optional deps; :class:`LoRATrainer` raises
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,32 +17,63 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 # Optional imports -----------------------------------------------------------
-try:
-    import torch
+# ``ultron.learning`` re-exports this module, and every ``ultron ask`` reaches
+# it through the complexity router. Importing torch + transformers eagerly
+# costs several seconds per CLI call, so only probe for the packages here and
+# import them on first real use (see ``_load_training_deps``).
+HAS_TORCH = importlib.util.find_spec("torch") is not None
+HAS_TRANSFORMERS = importlib.util.find_spec("transformers") is not None
+HAS_PEFT = importlib.util.find_spec("peft") is not None
 
-    HAS_TORCH = True
-except ImportError:
-    HAS_TORCH = False
-    torch = None  # type: ignore[assignment]
+torch: Any = None
+AutoModelForCausalLM: Any = None
+AutoTokenizer: Any = None
+LoraConfig: Any = None
+TaskType: Any = None
+get_peft_model: Any = None
 
-try:
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+_deps_loaded = False
 
-    HAS_TRANSFORMERS = True
-except ImportError:
-    HAS_TRANSFORMERS = False
-    AutoModelForCausalLM = None  # type: ignore[assignment,misc]
-    AutoTokenizer = None  # type: ignore[assignment,misc]
 
-try:
-    from peft import LoraConfig, TaskType, get_peft_model
+def _load_training_deps() -> None:
+    """Import torch / transformers / peft into module globals, once.
 
-    HAS_PEFT = True
-except ImportError:
-    HAS_PEFT = False
-    LoraConfig = None  # type: ignore[assignment,misc]
-    TaskType = None  # type: ignore[assignment,misc]
-    get_peft_model = None  # type: ignore[assignment,misc]
+    A package that is installed but fails to import is reported as missing
+    through the ``HAS_*`` flags, as the eager imports used to do.
+    """
+    global _deps_loaded, torch, AutoModelForCausalLM, AutoTokenizer
+    global LoraConfig, TaskType, get_peft_model
+    global HAS_TORCH, HAS_TRANSFORMERS, HAS_PEFT
+    if _deps_loaded:
+        return
+    _deps_loaded = True
+    if HAS_TORCH:
+        try:
+            import torch as _torch
+
+            torch = _torch
+        except ImportError:
+            HAS_TORCH = False
+    if HAS_TRANSFORMERS:
+        try:
+            from transformers import AutoModelForCausalLM as _AutoModel
+            from transformers import AutoTokenizer as _AutoTokenizer
+
+            AutoModelForCausalLM = _AutoModel
+            AutoTokenizer = _AutoTokenizer
+        except ImportError:
+            HAS_TRANSFORMERS = False
+    if HAS_PEFT:
+        try:
+            from peft import LoraConfig as _LoraConfig
+            from peft import TaskType as _TaskType
+            from peft import get_peft_model as _get_peft_model
+
+            LoraConfig = _LoraConfig
+            TaskType = _TaskType
+            get_peft_model = _get_peft_model
+        except ImportError:
+            HAS_PEFT = False
 
 
 # ---------------------------------------------------------------------------
@@ -56,6 +88,7 @@ def _select_device(hint: Optional[str] = None) -> str:
     """
     if hint is not None:
         return hint
+    _load_training_deps()
     if not HAS_TORCH or torch is None:
         return "cpu"
     if torch.cuda.is_available():
@@ -136,6 +169,7 @@ class LoRATrainer:
         model_name: str = "Qwen/Qwen3-0.6B",
         device: Optional[str] = None,
     ) -> None:
+        _load_training_deps()
         if not HAS_TORCH:
             raise ImportError(
                 "torch is required for LoRATrainer. "

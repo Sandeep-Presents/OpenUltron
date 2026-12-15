@@ -1,9 +1,58 @@
-"""Classify configured inference endpoints without resolving or contacting them."""
+"""Classify configured inference endpoints without resolving or contacting them.
+
+Also holds the TLS context shared by Ultron's httpx clients.
+"""
 
 from __future__ import annotations
 
 import ipaddress
+import ssl
+import threading
 from urllib.parse import urlsplit
+
+_ssl_context: ssl.SSLContext | None = None
+_ssl_context_lock = threading.Lock()
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    """Build the context httpx would build by default, but faster.
+
+    httpx's default is ``ssl.create_default_context(cafile=certifi.where())``.
+    On some Windows installs OpenSSL takes ~0.5 s to read that file, while
+    parsing the same PEM text from memory takes ~0.03 s, so pass it as
+    ``cadata``: the trusted certificates are identical. When SSL_CERT_FILE or
+    SSL_CERT_DIR is set, or the bundle cannot be read, defer to httpx.
+    """
+    import os
+
+    import httpx
+
+    if not (os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR")):
+        try:
+            import certifi
+
+            with open(certifi.where(), encoding="ascii") as bundle:
+                return ssl.create_default_context(cadata=bundle.read())
+        except (ImportError, OSError, ValueError, ssl.SSLError):
+            pass
+    return httpx.create_ssl_context()
+
+
+def shared_ssl_context() -> ssl.SSLContext:
+    """Return one process-wide TLS context, equivalent to httpx's default.
+
+    Pass it as ``verify=`` to ``httpx.Client`` / ``httpx.AsyncClient``.
+    Without it httpx builds a fresh context, and re-reads the certifi bundle
+    from disk, for every client: ~0.5 s each on some Windows installs, paid
+    by every engine object and every per-request client.
+    """
+    global _ssl_context
+    if _ssl_context is None:
+        with _ssl_context_lock:
+            if _ssl_context is None:
+                _ssl_context = _build_ssl_context()
+    return _ssl_context
+
 
 _PRIVATE_NETWORKS = (
     ipaddress.ip_network("10.0.0.0/8"),

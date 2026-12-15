@@ -15,6 +15,7 @@ from typing import NoReturn
 
 import httpx
 
+from ultron.core._network import shared_ssl_context
 from ultron.engine._base import (
     EngineConnectionError,
     EngineContextLengthError,
@@ -71,6 +72,7 @@ class AsyncHTTPEngineMixin:
             timeout=self._timeout,
             headers=getattr(self, "_headers", None),
             transport=self._async_transport,
+            verify=shared_ssl_context(),
         )
 
     def _get_async_client(self) -> httpx.AsyncClient:

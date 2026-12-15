@@ -9,6 +9,7 @@ from typing import Any, Dict, List
 
 import httpx
 
+from ultron.core._network import shared_ssl_context
 from ultron.core.types import Message
 from ultron.engine._base import (
     EngineConnectionError,
@@ -71,7 +72,10 @@ class _OpenAICompatibleEngine(AsyncHTTPEngineMixin, InferenceEngine):
         # server. ``None`` in production so httpx uses its default networking.
         self._async_transport: httpx.AsyncBaseTransport | None = None
         self._client = httpx.Client(
-            base_url=self._host, timeout=timeout, headers=headers
+            base_url=self._host,
+            timeout=timeout,
+            headers=headers,
+            verify=shared_ssl_context(),
         )
 
     # -- InferenceEngine interface ------------------------------------------
