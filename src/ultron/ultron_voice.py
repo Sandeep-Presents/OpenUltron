@@ -22,6 +22,8 @@ VOICE = os.environ.get("ULTRON_VOICE") or _LANG_VOICES.get(
 )
 PITCH = os.environ.get("ULTRON_PITCH", "-12Hz")
 RATE = os.environ.get("ULTRON_RATE", "-6%")
+# Silence after each sentence, so replies breathe instead of running together.
+PAUSE_S = float(os.environ.get("ULTRON_PAUSE_S", "0.35"))
 # Hindi (Devanagari) read by an English voice comes out mangled: it gets a Hindi voice.
 HINDI_VOICE = os.environ.get("ULTRON_HINDI_VOICE", "hi-IN-MadhurNeural")
 
@@ -84,7 +86,9 @@ def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
         return buf
 
     data, sr = sf.read(io.BytesIO(asyncio.run(grab())), dtype="float32")
-    return fx(data, sr), sr
+    out = fx(data, sr)
+    pause = np.zeros(int(sr * max(PAUSE_S, 0.0)), np.float32)
+    return np.concatenate([out, pause]), sr
 
 
 def wav_bytes(

@@ -113,7 +113,7 @@ function systemPrompt(s: Settings): string {
     s.lang === 'hi-IN'
       ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'
       : s.lang === 'fr-FR'
-        ? 'Always reply in French.'
+        ? 'Always reply in French, the way a person really talks out loud: short sentences, commas where you would take a breath, everyday words.'
         : 'Always reply in English, even if the user mixes in Hindi words.';
   return (
     'Your name is Ultron: a calm, confident, precise and highly capable personal AI assistant. You are speaking out loud. ' +

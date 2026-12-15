@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import collections
 import ctypes
+import difflib
 import json
 import logging
 import os
@@ -97,11 +98,29 @@ def _is_hallucination(text: str) -> bool:
 
 
 # ponytail: speech-to-text spellings of "Ultron"; add more here if it misses you.
-_ULTRON = r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón)"
+_ULTRON = (
+    r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón"
+    # French speakers: "Ultron" heard as "outron", "hultron", "ultrone", "eultron"...
+    r"|outron|hultron|ultrone|eultron|ultr[ao]n|oultron|ul-tron)"
+)
 _WAKE_PREFIX = re.compile(r"^\W*(hey|hi|he|okay|ok)?\W*" + _ULTRON + r"\b\W*", re.I)
 _WAKE_ANY = re.compile(
     r"\b" + _ULTRON + r"\b", re.I
 )  # detection: "Ultron" anywhere in the burst
+
+
+def _wake_heard(text: str) -> bool:
+    """'Ultron' anywhere, or a near miss ("Ultro", "Utron", "Ultra") among the first words."""
+    if _WAKE_ANY.search(text):
+        return True
+    words = [
+        re.sub(r"^(l|d|qu)'", "", w) for w in re.findall(r"[\w'-]+", text.lower())[:3]
+    ]
+    return any(
+        difflib.SequenceMatcher(None, w, "ultron").ratio() >= 0.72 for w in words
+    )
+
+
 _STT_HINTS = "Ultron, bug bounty, recon, scope, findings, Telegram, Gmail, calendar, reminder, YouTube, Chrome."
 _STT_HINTS_FR = "Ultron, ordinateur, application, navigateur, rappel, calendrier, Gmail, YouTube, Chrome."
 _VIRTUAL = re.compile(
@@ -445,7 +464,13 @@ class Brain:
     @classmethod
     def system(cls) -> str:
         name = _LANG_NAMES.get(_lang())
-        return cls.SYSTEM + (f" Always reply in {name}." if name else "")
+        if not name:
+            return cls.SYSTEM
+        return cls.SYSTEM + (
+            f" Always reply in {name}, the way a person really talks out loud: short sentences, "
+            "commas where you would take a breath, everyday words, never written-style phrasing."
+            + (" Say 'monsieur', never 'sir'." if _lang() == "fr" else "")
+        )
 
     def __init__(self, mouth: Mouth):
         self.mouth = mouth
@@ -542,12 +567,6 @@ class Ears:
         # first moment of every burst of speech (~0.3 s on an idle CPU), then base.en hears the rest.
         # The ".en" models only know English; other languages need the multilingual ones.
         en = _lang() == "en"
-        wake = WhisperModel(
-            "tiny.en" if en else "tiny",
-            device="cpu",
-            compute_type="int8",
-            cpu_threads=2,
-        )
         from ultron.speech._cuda import cuda_whisper_ready
 
         if cuda_whisper_ready():
@@ -560,19 +579,36 @@ class Ears:
         name = os.environ.get("ULTRON_DESKTOP_STT", name)
         log.info("Speech-to-text: Whisper %s on %s", name, device)
         stt = WhisperModel(name, device=device, compute_type=ctype)
+        # A French "Ultron" that tiny misses gets a second listen from the big model
+        # when it runs on the GPU (see is_wake).
+        self.second_opinion = stt if device == "cuda" and not en else None
+        wake = WhisperModel(
+            "tiny.en" if en else "tiny",
+            device="cpu",
+            compute_type="int8",
+            cpu_threads=2,
+        )
         return wake, stt
 
-    @staticmethod
-    def is_wake(wake, audio: np.ndarray) -> bool:
-        segs, _ = wake.transcribe(
-            audio,
-            language=_lang(),
-            beam_size=1,
-            hotwords="Ultron",
-            without_timestamps=True,
-        )
-        heard = " ".join(seg.text for seg in segs)
-        hit = bool(_WAKE_ANY.search(heard))
+    def is_wake(self, wake, audio: np.ndarray) -> bool:
+        def listen(model) -> str:
+            segs, _ = model.transcribe(
+                audio,
+                language=_lang(),
+                beam_size=1,
+                hotwords="Ultron",
+                without_timestamps=True,
+            )
+            return " ".join(seg.text for seg in segs)
+
+        heard = listen(wake)
+        hit = _wake_heard(heard)
+        second = getattr(self, "second_opinion", None)
+        # Only short bursts: a wake call is "Ultron" plus a few words, while
+        # background talk (a video, people) is long and would keep the GPU busy.
+        if not hit and second is not None and len(heard.split()) <= 4:
+            heard = f"{heard.strip()} | {listen(second).strip()}"
+            hit = _wake_heard(heard.split(" | ", 1)[1])
         log.info("Wake check: %r -> %s", heard.strip()[:80], "WAKE" if hit else "no")
         return hit
 
