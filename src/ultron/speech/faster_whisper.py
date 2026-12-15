@@ -86,6 +86,13 @@ class FasterWhisperBackend(SpeechBackend):
                     "Install with: uv sync --extra desktop"
                 )
                 raise ImportError(self._last_error)
+            if self._device in ("auto", "cuda"):
+                from ultron.speech._cuda import cuda_whisper_ready
+
+                # "auto" picks CUDA whenever an NVIDIA card exists, then fails on
+                # the first transcription if cuBLAS/cuDNN are missing: use the CPU.
+                if not cuda_whisper_ready() and self._device == "auto":
+                    self._device = "cpu"
             compute_type = self._resolve_compute_type()
             self._model = WhisperModel(
                 self._model_size,

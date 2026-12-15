@@ -103,6 +103,7 @@ _WAKE_ANY = re.compile(
     r"\b" + _ULTRON + r"\b", re.I
 )  # detection: "Ultron" anywhere in the burst
 _STT_HINTS = "Ultron, bug bounty, recon, scope, findings, Telegram, Gmail, calendar, reminder, YouTube, Chrome."
+_STT_HINTS_FR = "Ultron, ordinateur, application, navigateur, rappel, calendrier, Gmail, YouTube, Chrome."
 _VIRTUAL = re.compile(
     r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter", re.I
 )
@@ -547,11 +548,18 @@ class Ears:
             compute_type="int8",
             cpu_threads=2,
         )
-        stt = WhisperModel(
-            os.environ.get("ULTRON_DESKTOP_STT", "base.en" if en else "base"),
-            device="cpu",
-            compute_type="int8",
-        )
+        from ultron.speech._cuda import cuda_whisper_ready
+
+        if cuda_whisper_ready():
+            # On the GPU the best model hears a short command in under a second. turbo
+            # misheard noisy French ("proposants" for "composants"); large-v3 did not.
+            name, device, ctype = "large-v3", "cuda", "int8_float16"
+        else:
+            # base mishears noisy French badly; small is ~3x slower but much closer.
+            name, device, ctype = "base.en" if en else "small", "cpu", "int8"
+        name = os.environ.get("ULTRON_DESKTOP_STT", name)
+        log.info("Speech-to-text: Whisper %s on %s", name, device)
+        stt = WhisperModel(name, device=device, compute_type=ctype)
         return wake, stt
 
     @staticmethod
@@ -691,7 +699,7 @@ class Ears:
             language=_lang(),
             beam_size=5,
             vad_filter=True,
-            initial_prompt=_STT_HINTS,
+            initial_prompt=_STT_HINTS_FR if _lang() == "fr" else _STT_HINTS,
         )
         text = " ".join(seg.text for seg in segs).strip()
         text = _WAKE_PREFIX.sub("", text).strip()
