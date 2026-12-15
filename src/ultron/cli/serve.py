@@ -385,9 +385,11 @@ def serve(
         from ultron.core.registry import MemoryRegistry
         from ultron.tools import storage
 
-        storage.ensure_backends()
-
         mem_key = config.memory.default_backend
+        # sqlite registers on package import; only pull in the optional
+        # (torch-heavy) backends when the configured one needs them.
+        if not MemoryRegistry.contains(mem_key):
+            storage.ensure_backends()
         if MemoryRegistry.contains(mem_key):
             memory_backend = MemoryRegistry.create(
                 mem_key,

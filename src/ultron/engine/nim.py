@@ -7,10 +7,11 @@ import logging
 import os
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, Dict, List
+from urllib.parse import urlsplit
 
 import httpx
 
-from ultron.core._network import endpoint_is_local_network
+from ultron.core._network import endpoint_is_local_network, shared_ssl_context
 from ultron.core.registry import EngineRegistry
 from ultron.core.types import Message
 from ultron.engine._base import (
@@ -22,6 +23,8 @@ from ultron.engine._base import (
 from ultron.engine._stubs import StreamChunk
 
 logger = logging.getLogger(__name__)
+
+_NVIDIA_HOSTED_HOSTNAME = "integrate.api.nvidia.com"
 
 
 def _host_is_local(host: str) -> bool:
@@ -65,6 +68,7 @@ class NIMEngine(InferenceEngine):
             base_url=self._host,
             timeout=timeout,
             headers=headers,
+            verify=shared_ssl_context(),
         )
 
     def _get_headers(self) -> Dict[str, str]:
@@ -170,6 +174,7 @@ class NIMEngine(InferenceEngine):
                 base_url=self._host,
                 timeout=self._timeout,
                 headers=self._get_headers(),
+                verify=shared_ssl_context(),
             ) as client:
                 async with client.stream("POST", url, json=payload) as resp:
                     resp.raise_for_status()
@@ -228,6 +233,7 @@ class NIMEngine(InferenceEngine):
                 base_url=self._host,
                 timeout=self._timeout,
                 headers=self._get_headers(),
+                verify=shared_ssl_context(),
             ) as client:
                 async with client.stream("POST", url, json=payload) as resp:
                     resp.raise_for_status()
@@ -287,6 +293,14 @@ class NIMEngine(InferenceEngine):
         return [m["id"] for m in data.get("data", [])]
 
     def health(self) -> bool:
+        # NVIDIA's hosted API answers its health and model-list routes without
+        # a key but refuses keyless inference. Report it unusable rather than
+        # contacting NVIDIA on every discovery pass for an engine nobody set up.
+        if (
+            not self._api_key
+            and urlsplit(self._host).hostname == _NVIDIA_HOSTED_HOSTNAME
+        ):
+            return False
         try:
             resp = self._client.get(
                 f"{self._api_prefix}/health/ready",

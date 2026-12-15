@@ -266,9 +266,12 @@ def _get_memory_backend(config):
         from ultron.core.registry import MemoryRegistry
         from ultron.tools import storage
 
-        storage.ensure_backends()
-
         key = config.memory.default_backend
+        # The default sqlite backend registers on package import. Only load
+        # the optional backends (ColBERT/FAISS/dense pull in torch, ~2 s) when
+        # the configured one is not registered yet.
+        if not MemoryRegistry.contains(key):
+            storage.ensure_backends()
         if not MemoryRegistry.contains(key):
             return None
 

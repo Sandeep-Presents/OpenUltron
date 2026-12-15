@@ -14,6 +14,7 @@ from typing import Any, Sequence
 
 import httpx
 
+from ultron.core._network import shared_ssl_context
 from ultron.core.paths import get_config_dir
 from ultron.core.types import Message
 
@@ -185,7 +186,7 @@ async def _stream_openai(
         "stream": True,
     }
 
-    async with httpx.AsyncClient(timeout=180) as client:
+    async with httpx.AsyncClient(verify=shared_ssl_context(), timeout=180) as client:
         async with client.stream(
             "POST",
             f"{base_url}/chat/completions",
@@ -233,7 +234,7 @@ async def _stream_anthropic(
     if system_text:
         payload["system"] = system_text
 
-    async with httpx.AsyncClient(timeout=180) as client:
+    async with httpx.AsyncClient(verify=shared_ssl_context(), timeout=180) as client:
         async with client.stream(
             "POST",
             "https://api.anthropic.com/v1/messages",
@@ -284,7 +285,7 @@ async def _stream_google(
         f"{model}:streamGenerateContent?alt=sse&key={api_key}"
     )
 
-    async with httpx.AsyncClient(timeout=180) as client:
+    async with httpx.AsyncClient(verify=shared_ssl_context(), timeout=180) as client:
         async with client.stream("POST", url, json=payload) as resp:
             resp.raise_for_status()
             async for line in resp.aiter_lines():
@@ -335,7 +336,7 @@ async def stream_local(
         },
     }
     host = _ollama_host()
-    async with httpx.AsyncClient(timeout=300) as client:
+    async with httpx.AsyncClient(verify=shared_ssl_context(), timeout=300) as client:
         async with client.stream("POST", f"{host}/api/chat", json=payload) as resp:
             resp.raise_for_status()
             async for line in resp.aiter_lines():
@@ -356,7 +357,7 @@ async def list_local_models() -> list[str]:
     """Return Ollama model names directly from the Ollama API."""
     host = _ollama_host()
     try:
-        async with httpx.AsyncClient(timeout=10) as client:
+        async with httpx.AsyncClient(verify=shared_ssl_context(), timeout=10) as client:
             resp = await client.get(f"{host}/api/tags")
             resp.raise_for_status()
             data = resp.json()
