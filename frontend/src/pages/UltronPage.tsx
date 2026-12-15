@@ -84,12 +84,13 @@ const DEFAULTS: Settings = {
 
 const LOCAL_MODEL = 'qwen3.5:2b';
 const ONSET_MS = 120;
+const BARGE_MS = 300; // talking over Ultron this long (Whisper ears) cuts it off
 const MAX_UTTERANCE_MS = 20000;
 const IDLE_RECORDER_RESET_MS = 12000;
 const HISTORY_LIMIT = 12;
 const FOLLOW_UP_MS = 30000; // wake word needed again after 30 s of quiet
 // Saying just one of these while Ultron talks stops it, with no reply.
-const STOP_WORDS = /^\s*(ok(ay)?\s+)?((ultron|ultron)\s+)?(stop|wait|hold on|enough|shut up|quiet|ruko|bas|chup)\b[\s.!,]*(ultron|ultron|please)?[\s.!]*$/i;
+const STOP_WORDS = /^\s*(ok(ay)?\s+)?((ultron|ultron)\s+)?(stop|wait|hold on|enough|shut up|quiet|ruko|bas|chup|arr[eê]te|attends|silence|tais-toi|chut|annule)(?![\wÀ-ÿ])[\s.!,]*(ultron|ultron|please)?[\s.!]*$/i;
 const THRESHOLDS = [0.035, 0.026, 0.018, 0.012, 0.008];
 
 function loadSettings(): Settings {
@@ -995,6 +996,19 @@ export function UltronPage() {
         } else if (!v.speech && t - v.recStart > IDLE_RECORDER_RESET_MS) {
           void stopRecorder().then(() => phaseRef.current === 'listening' && startRecorder());
         }
+      } else if (p === 'speaking' && settingsRef.current.ears === 'whisper' && settingsRef.current.bargeIn && micAnalyserRef.current) {
+        // Whisper ears have no live captions, so talking over Ultron is caught by loudness: a voice
+        // clearly above the listening bar for BARGE_MS cuts the reply and starts recording. The mic's
+        // echo cancelling removes Ultron's own voice; the higher bar covers what leaks through.
+        const v = vadRef.current;
+        const thr = Math.max((THRESHOLDS[settingsRef.current.sensitivity - 1] ?? 0.018) * 2, v.floor * 6);
+        if (micLevel > thr) {
+          if (!v.aboveSince) v.aboveSince = t;
+          if (t - v.aboveSince > BARGE_MS) {
+            v.aboveSince = 0;
+            bargeRef.current();
+          }
+        } else v.aboveSince = 0;
       }
 
       // Browser voices expose no audio stream, so animate a synthetic level.

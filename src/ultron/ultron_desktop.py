@@ -329,7 +329,8 @@ AUDIO_LOCK = threading.Lock()
 
 
 def _words(text: str) -> list[str]:
-    return [w for w in re.findall(r"[a-z0-9']+", text.lower()) if len(w) > 2]
+    # \w, not [a-z]: French words with accents ("été", "déjà") must count too.
+    return [w for w in re.findall(r"[\w']+", text.lower()) if len(w) > 2]
 
 
 def is_echo(heard: str, said: list[str]) -> bool:
@@ -700,12 +701,42 @@ class Ears:
                     mouth.stop()
                     self.app.set_state("hearing")
                     self._hear(stream, stt, frames, noise, wake_word=True)
+                elif echoing and self._barge_in(stt, audio):
+                    # Talking over Ultron cuts it off, no "Ultron" needed.
+                    self.app.set_state("hearing")
+                    self._hear(stream, stt, frames, noise, wake_word=False)
             else:
                 pre.append(chunk)
                 noise = noise * 0.98 + level * 0.02 if not mouth.speaking else noise
                 self.app.set_state(
                     "speaking" if mouth.speaking else "follow" if follow else "idle"
                 )
+
+    def _barge_in(self, stt, audio: np.ndarray) -> bool:
+        """A loud burst while Ultron talks: stop it if the burst is the user, not its own voice.
+
+        The desktop mic has no echo cancelling, so Ultron hears itself; what it
+        just said (Mouth.echo) tells the two apart. Returns True when the user
+        is mid-request and _hear should record the rest; "stop" alone just silences.
+        """
+        mouth = self.app.mouth
+        segs, _ = stt.transcribe(
+            audio, language=_lang(), beam_size=1, without_timestamps=True
+        )
+        heard = " ".join(seg.text for seg in segs).strip()
+        if not heard or _is_hallucination(heard) or mouth.echo(heard):
+            log.info("Over Ultron: %r -> echo/noise", heard[:80])
+            return False
+        stop = bool(_STOP.match(heard))
+        if not stop and len(heard.split()) < 2:
+            log.info("Over Ultron: %r -> too short", heard[:80])
+            return False
+        log.info("Over Ultron: %r -> INTERRUPT", heard[:80])
+        mouth.stop()
+        if stop:
+            self.app.conversing = False
+            return False
+        return True
 
     def _hear(self, stream, stt, frames, noise, wake_word: bool) -> None:
         s = self.app.s
