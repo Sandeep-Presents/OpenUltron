@@ -32,6 +32,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 import numpy as np
@@ -166,11 +167,17 @@ def _api_port() -> int:
     return _pick_port(8000, _is_ultron, "ULTRON_API_PORT")
 
 
+def _uses_local_omniroute() -> bool:
+    """False when OMNIROUTE_URL points somewhere else than the local OmniRoute."""
+    url = urlparse(os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128"))
+    return url.hostname in ("127.0.0.1", "localhost", "::1") and url.port == 20128
+
+
 def ensure_services() -> None:
     """Start OmniRoute and the Ultron server (hidden) unless already running."""
     global API, HUD, HUD_PORT
     out = open(HOME_DIR / "desktop-services.log", "ab")  # noqa: SIM115 -- lives as long as the children
-    if not _port_open(20128):
+    if _uses_local_omniroute() and not _port_open(20128):
         omni = Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
         log.info("Starting OmniRoute")
         _CHILDREN.append(
