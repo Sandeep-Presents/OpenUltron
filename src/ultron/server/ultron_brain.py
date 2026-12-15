@@ -50,9 +50,11 @@ _PLACEHOLDER = re.compile(
     re.I,
 )
 
+PENDING_SECONDS = 120  # a question left unanswered this long is dropped
+
 # conversation id -> pending draft. ponytail: in-memory, lost on restart
 # (a lost draft is just never sent, which is the safe failure).
-_DRAFTS: dict[str, dict[str, str]] = {}
+_DRAFTS: dict[str, dict[str, Any]] = {}
 _FINAL: dict[str, str] = {}  # conversation id -> private local answer to show as-is
 
 TOOLS = [
@@ -545,6 +547,7 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
             if isinstance(result, dict) and "confirm" in result:
                 # Risky PC action: hold it; plain code runs it only after a yes.
                 _DRAFTS[conv] = {
+                    "ts": time.time(),
                     "kind": "pc",
                     "mod": mod.__name__,
                     "say": result["confirm"],
@@ -593,6 +596,7 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
                     "ask the user who it should go to, or use 'me' if they mean themself."
                 )
             _DRAFTS[conv] = {
+                "ts": time.time(),
                 "to": to,
                 "subject": str(args.get("subject", "")).strip(),
                 "body": str(args.get("body", "")).strip(),
@@ -945,6 +949,8 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         "",
     )
     draft = _DRAFTS.pop(conv, None)
+    if draft and time.time() - draft.get("ts", time.time()) > PENDING_SECONDS:
+        draft = None
     if draft is not None:
         done = _approved(conv, draft, last)
         if done is not None:
