@@ -60,6 +60,7 @@ type Settings = {
   pauseMs: number; // silence that ends your sentence
   bargeIn: boolean; // talking while Ultron speaks interrupts it
   orb: 'neural' | 'classic'; // neural = v3 particle orb (WebGL), classic = filament web
+  serverLang?: string; // ULTRON_LANG last applied from the server (see the effect in UltronPage)
 };
 
 const DEFAULTS: Settings = {
@@ -295,6 +296,26 @@ export function UltronPage() {
       }
       return next;
     });
+
+  // ULTRON_LANG=fr on the server: switch this HUD to French once, with the local Whisper ears. The
+  // browser recognizer on its English default heard "Est-ce que tout va bien ?" as "Asuka, tu vas bien".
+  // Applied once per server language, so a later choice in the settings panel sticks.
+  useEffect(() => {
+    fetch('/v1/ultron/lang', { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { lang?: string } | null) => {
+        const lang = d?.lang;
+        if (!lang || lang === settingsRef.current.serverLang) return;
+        const s = settingsRef.current;
+        update(
+          lang === 'fr'
+            ? { serverLang: lang, lang: 'fr-FR', ears: 'whisper', callMe: s.callMe === 'sir' ? 'monsieur' : s.callMe }
+            : { serverLang: lang },
+        );
+      })
+      .catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Ultron's look (orb or humanoid) is saved on the server, so a voice command, this panel and the
   // Settings page agree. It is kept apart from the orb settings: switching must not restart the mic loop.

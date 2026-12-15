@@ -933,6 +933,41 @@ _HEARD_FIXES = [
 ]
 
 
+def server_lang() -> str:
+    """ULTRON_LANG ("en" by default): the language the user speaks to Ultron."""
+    return os.environ.get("ULTRON_LANG", "en").strip().lower()[:2] or "en"
+
+
+_LANG_RULE = {
+    "fr": (
+        "Always reply in French, the way a person really talks out loud: short sentences, "
+        "commas where you would take a breath, everyday words. Say 'monsieur', never 'sir'."
+    )
+}
+_OTHER_LANG_RULE = re.compile(
+    r"(Always reply in English[^.]*\.|Reply in simple spoken Hindi[^.]*\.[^.]*\.)"
+)
+
+
+def _force_lang(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """With ULTRON_LANG set, the reply language is the server's call: a HUD tab
+    still on its English default must not make Ultron answer in English."""
+    rule = _LANG_RULE.get(server_lang())
+    if rule is None:
+        return messages
+    out = []
+    for m in messages:
+        if m.get("role") == "system" and isinstance(m.get("content"), str):
+            text, n = _OTHER_LANG_RULE.subn(rule, m["content"])
+            if not n and rule.split(",")[0] not in text:
+                text = f"{text} {rule}"
+            m = {**m, "content": text}
+        out.append(m)
+    if not any(m.get("role") == "system" for m in out):
+        out.insert(0, {"role": "system", "content": rule})
+    return out
+
+
 def _fix_heard(text: str) -> str:
     for pat, good in _HEARD_FIXES:
         text = pat.sub(good, text)
@@ -1006,6 +1041,7 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         else m
         for m in messages
     ]
+    messages = _force_lang(messages)
     last = next(
         (m.get("content") or "" for m in reversed(messages) if m.get("role") == "user"),
         "",
@@ -1230,6 +1266,13 @@ def _check(request: Request, json_body: bool = False) -> None:
         "application/json"
     ):
         raise HTTPException(status_code=415, detail="JSON required")
+
+
+@ultron_router.get("/v1/ultron/lang")
+def ultron_lang(request: Request) -> dict[str, str]:
+    """The language set with ULTRON_LANG, so the HUD can match the desktop orb."""
+    _check(request)
+    return {"lang": server_lang()}
 
 
 @ultron_router.get("/v1/ultron/apps")
