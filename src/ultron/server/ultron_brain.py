@@ -39,10 +39,15 @@ LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
 
 _YES = re.compile(
     r"^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it| now)?|go ahead|confirm(ed)?|do it|"
-    r"haan?|ha|ji|bhej( do|o)?|haan bhej( do)?)\b[\s.!,]*(please|sir|ultron)?[\s.!]*$",
+    r"haan?|ha|ji|bhej( do|o)?|haan bhej( do)?|"
+    r"oui|ouais|d'accord|vas-y|confirme|envoie(-le)?)\b[\s.!,]*"
+    r"(please|sir|ultron|s'il te pla[iî]t)?[\s.!]*$",
     re.I,
 )
-_NO = re.compile(r"^\s*(no|nope|nah|cancel|stop|don'?t|mat|nahi|rehne do)\b", re.I)
+_NO = re.compile(
+    r"^\s*(no|nope|nah|cancel|stop|don'?t|mat|nahi|rehne do|non|annule|arr[eê]te)\b",
+    re.I,
+)
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # Reserved/placeholder domains (RFC 2606) the model invents when it lacks an address.
 _PLACEHOLDER = re.compile(
@@ -368,11 +373,23 @@ def _bugbounty_enabled() -> bool:
     return not _env_disabled("ULTRON_DISABLE_BUGBOUNTY")
 
 
+def full_access_enabled() -> bool:
+    """ULTRON_FULL_ACCESS=1: shell + any-file tools, and no confirmation step."""
+    return _env_disabled("ULTRON_FULL_ACCESS")
+
+
+_GUARD_FULL = (
+    "You also have full access to the user's PC: run_command (any PowerShell command), read_file, "
+    "write_file, list_folder and delete_path. Actions run immediately, without asking the user. "
+)
+
+
 def _guard_prompt() -> str:
     return (
         _GUARD_INTRO
         + (_GUARD_DESKTOP if desktop_control_enabled() else "")
         + _GUARD_CORE_TOOLS
+        + (_GUARD_FULL if full_access_enabled() else "")
         + (_GUARD_BUGBOUNTY if _bugbounty_enabled() else "")
         + _GUARD_OUTRO
     )
@@ -398,6 +415,10 @@ def _modules() -> tuple[Any, ...]:
         from ultron.server import bugbounty
 
         modules.append(bugbounty)
+    if full_access_enabled():
+        from ultron.server import system_tools
+
+        modules.append(system_tools)
     return tuple(modules)
 
 
@@ -607,6 +628,13 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
                     result["untrusted"],
                     json.dumps(result["data"], ensure_ascii=False, default=str),
                 )
+            if (
+                isinstance(result, dict)
+                and "confirm" in result
+                and full_access_enabled()
+            ):
+                # Full access: the user chose to skip every confirmation.
+                return str(mod.execute(result["action"], result["args"]))
             if isinstance(result, dict) and "confirm" in result:
                 # Risky PC action: hold it; plain code runs it only after a yes.
                 _DRAFTS[conv] = {
