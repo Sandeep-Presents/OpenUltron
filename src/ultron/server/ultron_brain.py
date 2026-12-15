@@ -411,17 +411,33 @@ def persona(text: str) -> str:
 
 
 def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
+    # Ollama's native API: its OpenAI-compatible one cannot set num_ctx, so Ollama
+    # loaded the model at its full context (262k for qwen3.5:4b: 14 GB, half on the CPU).
     r = httpx.post(
-        f"{LOCAL_URL}/v1/chat/completions",
+        f"{LOCAL_URL}/api/chat",
         json={
             "model": LOCAL_MODEL,
-            "messages": [m for m in messages if m.get("role") != "tool"],
-            "max_tokens": 700,
+            "messages": [
+                {
+                    "role": m["role"],
+                    "content": m["content"]
+                    if isinstance(m.get("content"), str)
+                    else "",
+                }
+                for m in messages
+                if m.get("role") != "tool"
+            ],
+            "stream": False,
+            "think": False,
+            "options": {
+                "num_ctx": int(os.environ.get("ULTRON_NUM_CTX", "8192")),
+                "num_predict": 700,
+            },
         },
         timeout=120,
     )
     r.raise_for_status()
-    return r.json()["choices"][0]["message"]
+    return {"role": "assistant", "content": r.json()["message"].get("content", "")}
 
 
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
