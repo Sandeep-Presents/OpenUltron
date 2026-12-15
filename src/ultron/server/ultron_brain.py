@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import smtplib
+import uuid
 from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import EmailMessage
@@ -410,34 +411,90 @@ def persona(text: str) -> str:
     return OmniRouteEngine._persona(text)
 
 
-def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
-    # Ollama's native API: its OpenAI-compatible one cannot set num_ctx, so Ollama
-    # loaded the model at its full context (262k for qwen3.5:4b: 14 GB, half on the CPU).
-    r = httpx.post(
-        f"{LOCAL_URL}/api/chat",
-        json={
-            "model": LOCAL_MODEL,
-            "messages": [
+def _ollama_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """OpenAI-style history -> Ollama's native chat format (arguments as objects)."""
+    out: list[dict[str, Any]] = []
+    names: dict[str, str] = {}  # tool_call_id -> tool name, for the tool results
+    for m in messages:
+        content = m["content"] if isinstance(m.get("content"), str) else ""
+        if m.get("role") == "tool":
+            out.append(
                 {
-                    "role": m["role"],
-                    "content": m["content"]
-                    if isinstance(m.get("content"), str)
-                    else "",
+                    "role": "tool",
+                    "content": content,
+                    "tool_name": names.get(m.get("tool_call_id", ""), ""),
                 }
-                for m in messages
-                if m.get("role") != "tool"
-            ],
-            "stream": False,
-            "think": False,
-            "options": {
-                "num_ctx": int(os.environ.get("ULTRON_NUM_CTX", "8192")),
-                "num_predict": 700,
-            },
+            )
+            continue
+        msg: dict[str, Any] = {"role": m["role"], "content": content}
+        if m.get("tool_calls"):
+            msg["tool_calls"] = []
+            for tc in m["tool_calls"]:
+                fn = tc.get("function") or {}
+                names[tc.get("id", "")] = fn.get("name", "")
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except ValueError:
+                    args = {}
+                msg["tool_calls"].append(
+                    {"function": {"name": fn.get("name", ""), "arguments": args}}
+                )
+        out.append(msg)
+    return out
+
+
+def _local_stream(messages: list[dict[str, Any]], tools: bool = True):
+    """Streamed local completion, tools included: yields text deltas, returns the
+    full message in the same OpenAI shape as the cloud path.
+
+    Ollama's native API: its OpenAI-compatible one cannot set num_ctx, so Ollama
+    loaded the model at its full context (262k for qwen3.5:4b: 14 GB, half on the CPU).
+    """
+    body: dict[str, Any] = {
+        "model": LOCAL_MODEL,
+        "messages": _ollama_messages(messages),
+        "stream": True,
+        "think": False,
+        "options": {
+            "num_ctx": int(os.environ.get("ULTRON_NUM_CTX", "8192")),
+            "num_predict": 700,
         },
-        timeout=120,
-    )
-    r.raise_for_status()
-    return {"role": "assistant", "content": r.json()["message"].get("content", "")}
+    }
+    if tools:
+        body["tools"] = _tools()
+    content, calls = "", []
+    with httpx.stream("POST", f"{LOCAL_URL}/api/chat", json=body, timeout=120) as r:
+        r.raise_for_status()
+        for line in r.iter_lines():
+            if not line.strip():
+                continue
+            msg = json.loads(line).get("message") or {}
+            if msg.get("content"):
+                content += msg["content"]
+                yield msg["content"]
+            for tc in msg.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                calls.append(
+                    {
+                        "id": f"call_{uuid.uuid4().hex[:12]}",
+                        "type": "function",
+                        "function": {
+                            "name": fn.get("name", ""),
+                            "arguments": json.dumps(fn.get("arguments") or {}),
+                        },
+                    }
+                )
+    return {"role": "assistant", "content": content, "tool_calls": calls or None}
+
+
+def _local(messages: list[dict[str, Any]], tools: bool = False) -> dict[str, Any]:
+    """One non-streamed local completion."""
+    gen = _local_stream(messages, tools)
+    while True:
+        try:
+            next(gen)
+        except StopIteration as stop:
+            return stop.value
 
 
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
@@ -455,10 +512,8 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
         r.raise_for_status()
         return r.json()["choices"][0]["message"]
     except Exception as exc:
-        logger.warning(
-            "Cloud brain failed (%s); using local %s without tools", exc, LOCAL_MODEL
-        )
-        return _local(messages)
+        logger.warning("Cloud brain failed (%s); using local %s", exc, LOCAL_MODEL)
+        return _local(messages, tools)
 
 
 def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dict]
@@ -508,14 +563,9 @@ def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dic
         if content or calls:
             raise
         logger.warning(
-            "Cloud brain stream failed (%s); using local %s without tools",
-            exc,
-            LOCAL_MODEL,
+            "Cloud brain stream failed (%s); using local %s", exc, LOCAL_MODEL
         )
-        msg = _local(messages)
-        if msg.get("content"):
-            yield msg["content"]
-        return msg
+        return (yield from _local_stream(messages))
     return {
         "role": "assistant",
         "content": content,
