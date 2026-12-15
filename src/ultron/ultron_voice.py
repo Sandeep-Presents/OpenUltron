@@ -68,7 +68,9 @@ def warm() -> None:
     threading.Thread(target=load, name="ultron-voice-warm", daemon=True).start()
 
 
-def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
+def synth(
+    text: str, voice: str | None = None, pause: bool = True
+) -> tuple[np.ndarray, int]:
     """Text -> (mono float32 audio with the Ultron effect, sample rate). Needs internet (Edge TTS)."""
     import edge_tts
     import soundfile as sf
@@ -87,8 +89,10 @@ def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
 
     data, sr = sf.read(io.BytesIO(asyncio.run(grab())), dtype="float32")
     out = fx(data, sr)
-    pause = np.zeros(int(sr * max(PAUSE_S, 0.0)), np.float32)
-    return np.concatenate([out, pause]), sr
+    if not pause:  # the desktop orb pauses only between sentences, not after the last
+        return out, sr
+    gap = np.zeros(int(sr * max(PAUSE_S, 0.0)), np.float32)
+    return np.concatenate([out, gap]), sr
 
 
 def wav_bytes(

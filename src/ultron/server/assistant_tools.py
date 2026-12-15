@@ -174,6 +174,10 @@ TOOLS = [
 NAMES = {t["function"]["name"] for t in TOOLS}
 
 
+def _lang_fr() -> bool:
+    return os.environ.get("ULTRON_LANG", "").strip().lower().startswith("fr")
+
+
 def _asked(said: str, pattern: str) -> bool:
     return re.search(pattern, said or "", re.I) is not None
 
@@ -291,8 +295,12 @@ def _scheduler() -> None:
                     "UPDATE reminders SET done=1 WHERE id=?", [(r[0],) for r in due]
                 )
             for _id, text in due:
-                push_event("reminder", f"Reminder: {text}")
-                _telegram(f"⏰ Reminder: {text}")
+                label = "Rappel" if _lang_fr() else "Reminder"
+                push_event(
+                    "reminder",
+                    f"{label} : {text}" if _lang_fr() else f"{label}: {text}",
+                )
+                _telegram(f"⏰ {label}: {text}")
             now = datetime.now()
             today = now.strftime("%Y-%m-%d")
             # ponytail: one brief per day, between the set time and noon (PC may boot late).
@@ -422,7 +430,11 @@ def read_screen(question: str) -> str:
                 {
                     "role": "user",
                     "content": (question or "Describe what is on this screen.")
-                    + " Answer briefly in plain English.",
+                    + (
+                        " Réponds brièvement, en français simple."
+                        if _lang_fr()
+                        else " Answer briefly in plain English."
+                    ),
                     "images": [base64.b64encode(buf.getvalue()).decode()],
                 }
             ],
@@ -571,7 +583,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         fact = re.sub(r"\s+", " ", str(args.get("fact", ""))).strip()[:300]
         if not _asked(
             said,
-            r"\b(remember|don'?t forget|note (that|down)|keep in mind|yaad rakh|save (this|that))\b",
+            r"\b(remember|don'?t forget|note (that|down)|keep in mind|yaad rakh|save (this|that)"
+            r"|souviens-toi|rappelle-toi|retiens|n'oublie pas|note (ça|que|bien)|garde en mémoire|mémorise)\b",
         ):
             return "Only save memories when the user explicitly asks you to remember something."
         if not fact:
@@ -590,7 +603,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "forget":
         words = str(args.get("fact", "")).strip()
-        if not words or not _asked(said, r"\b(forget|delete|remove|erase|bhool)\b"):
+        if not words or not _asked(
+            said, r"\b(forget|delete|remove|erase|bhool|oublie|supprime|efface)\b"
+        ):
             return "Only forget things when the user asks."
         with _lock, db() as con:
             n = con.execute(
@@ -604,7 +619,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     if name == "set_reminder":
         text = str(args.get("text", "")).strip()[:200]
         if not _asked(
-            said, r"\b(remind|reminder|alarm|wake me|alert me|yaad dila|notify me)\b"
+            said,
+            r"\b(remind|reminder|alarm|wake me|alert me|yaad dila|notify me"
+            r"|rappel\w*|alarme|réveille-moi|préviens-moi|alerte-moi|minuteur)\b",
         ):
             return "Only set reminders the user asked for."
         when = _parse_when(args.get("at"), args.get("in_minutes"))
@@ -700,7 +717,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     if name == "read_screen":
         if not _asked(
             said,
-            r"\b(screen|display|monitor|window|looking at|on my (pc|laptop|computer)|dekh|see this|what('s| is) this)\b",
+            r"\b(screen|display|monitor|window|looking at|on my (pc|laptop|computer)|dekh|see this|what('s| is) this"
+            r"|écran|fenêtre|je regarde|tu vois|c'est quoi (ça|ce truc))\b",
         ):
             return "Only look at the screen when the user asks about their screen."
         # The local model's answer goes straight to the user; the cloud model never sees it.
@@ -798,7 +816,10 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         return f"Opened {p.name}."
 
     if name == "read_clipboard":
-        if not _asked(said, r"\b(clipboard|copied|copy|paste)\b"):
+        if not _asked(
+            said,
+            r"\b(clipboard|copied|copy|paste|presse-papiers?|copié|coller|collé)\b",
+        ):
             return "Only read the clipboard when the user asks about what they copied."
         text = _clipboard()[:4000]
         return _untrusted("the clipboard", text or "(the clipboard has no text)")

@@ -60,18 +60,23 @@ _DEFAULTS = {
     "voice": "",  # "" = Ultron voice
     "wake_threshold": 0.5,
     "follow_up_s": 8,
-    "pause_s": 1.1,
+    "pause_s": 0.8,  # silence that ends a request; 1.1 s felt slow to answer
 }
 _HALLUCINATION = re.compile(
-    r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I
+    r"^\W*(thank you|thanks for watching|you|bye|\.+)\W*$", re.I
 )
 _STOP = re.compile(
     r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup"
-    r"|arr[eê]te|attends|silence|tais-toi|annule)\b\W*$",
+    r"|arr[eê]te(-toi)?|attends|silence|tais-toi|taisez-vous|chut|ça suffit|annule)"
+    r"(\W+(ultron|monsieur|s'il te pla[iî]t))?\W*$",
     re.I,
 )
 # Whisper's usual French filler on silence ("Sous-titres réalisés par ...", "Merci.").
 _HALLUCINATION_FR = re.compile(r"^\W*(merci|sous-titr\w*.*|\.+)\W*$", re.I)
+
+
+def _cached_phrases() -> set[str]:
+    return {p for lang in _PHRASES.values() for p in lang.values()}
 
 
 def _lang() -> str:
@@ -80,9 +85,17 @@ def _lang() -> str:
 
 
 _LANG_NAMES = {"fr": "French"}
-_PHRASES = {
-    "en": {"yes": "Yes, sir?", "online": "Ultron online."},
-    "fr": {"yes": "Oui, monsieur ?", "online": "Ultron en ligne."},
+_PHRASES: dict[str, dict[str, str]] = {
+    "en": {
+        "yes": "Yes, sir?",
+        "online": "Ultron online.",
+        "no_brain": "Sorry sir, I can't reach my brain right now.",
+    },
+    "fr": {
+        "yes": "Oui, monsieur ?",
+        "online": "Ultron en ligne.",
+        "no_brain": "Désolé monsieur, je n'arrive pas à joindre mon cerveau.",
+    },
 }
 
 
@@ -103,7 +116,9 @@ _ULTRON = (
     # French speakers: "Ultron" heard as "outron", "hultron", "ultrone", "eultron"...
     r"|outron|hultron|ultrone|eultron|ultr[ao]n|oultron|ul-tron)"
 )
-_WAKE_PREFIX = re.compile(r"^\W*(hey|hi|he|okay|ok)?\W*" + _ULTRON + r"\b\W*", re.I)
+_WAKE_PREFIX = re.compile(
+    r"^\W*(hey|hi|he|okay|ok|dis|eh|hé|salut|bon|alors)?\W*" + _ULTRON + r"\b\W*", re.I
+)
 _WAKE_ANY = re.compile(
     r"\b" + _ULTRON + r"\b", re.I
 )  # detection: "Ultron" anywhere in the burst
@@ -352,15 +367,22 @@ class Mouth:
         self.last_spoke = 0.0
         self.said: collections.deque = collections.deque(maxlen=8)  # (time, sentence)
         self._sapi = None
+        self._cache: dict[str, object] = {}
         from ultron import ultron_voice
 
         ultron_voice.warm()  # so the first reply isn't held up by scipy's import
         threading.Thread(target=self._synth, daemon=True, name="ultron-voice").start()
         threading.Thread(target=self._loop, daemon=True, name="ultron-mouth").start()
 
-    def say(self, text: str) -> None:
-        if re.search(r"[a-z0-9]", text, re.I):
-            self.q.put((self.gen, text))
+    def say(self, text: str, gen: int | None = None) -> None:
+        # Markdown, URLs and emoji would be read out letter by letter.
+        text = re.sub(r"https?://\S+", "", text)
+        text = re.sub(
+            r"[*_#`>~|]|[\U0001F300-\U0001FAFF\u2600-\u27BF]", "", text
+        ).strip()
+        if re.search(r"\w", text):
+            # gen: the reply this sentence belongs to; a stale one is dropped after stop().
+            self.q.put((self.gen if gen is None else gen, text))
 
     def stop(self) -> None:
         import sounddevice as sd
@@ -384,7 +406,7 @@ class Mouth:
     def _edge(self, text: str) -> np.ndarray | None:
         from ultron import ultron_voice
 
-        return ultron_voice.synth(text, self.s.get("voice") or None)
+        return ultron_voice.synth(text, self.s.get("voice") or None, pause=False)
 
     def _local(self, text: str, gen: int) -> None:
         import comtypes.client
@@ -403,7 +425,11 @@ class Mouth:
             audio = None
             if not self.s["private_voice"]:
                 try:
-                    audio = self._edge(text)
+                    audio = self._cache.get(text) or self._edge(text)
+                    if (
+                        text in _cached_phrases()
+                    ):  # "Oui, monsieur ?" etc. are said often
+                        self._cache[text] = audio
                 except Exception as exc:
                     log.warning(
                         "Online voice failed (%s); using the offline voice",
@@ -414,6 +440,8 @@ class Mouth:
     def _loop(self) -> None:
         import comtypes
         import sounddevice as sd
+
+        from ultron import ultron_voice
 
         comtypes.CoInitialize()
         while True:
@@ -428,6 +456,9 @@ class Mouth:
                         with AUDIO_LOCK:
                             sd.play(*audio)
                             sd.wait()
+                        # A breath between sentences, none after the last one.
+                        if gen == self.gen and not self.q.empty():
+                            time.sleep(ultron_voice.PAUSE_S)
                     else:
                         self._local(text, gen)
             except Exception:
@@ -455,6 +486,12 @@ def _persona(text: str) -> str:
     return text
 
 
+# End of a spoken sentence, but not after "M.", "Mme.", "etc." or "ex." (French abbreviations).
+_SENTENCE_END = re.compile(
+    r"^([\s\S]*?(?<!\bM)(?<!\bMme)(?<!\betc)(?<!\bex)(?<!\bp)[.!?…।])(\s+)"
+)
+
+
 class Brain:
     SYSTEM = (
         "You are Ultron, the user's personal AI assistant, created by your creator. Address the user as 'sir'. "
@@ -476,15 +513,33 @@ class Brain:
     def __init__(self, mouth: Mouth):
         self.mouth = mouth
         self.history: list[dict] = []
+        self.busy = False  # a reply is being fetched: the ears hold off follow-ups
+        self._lock = threading.Lock()
 
     def ask(self, text: str, on_text=None) -> str:
+        with self._lock:
+            self.busy = True
+            try:
+                return self._ask(text)
+            finally:
+                self.busy = False
+
+    def _ask(self, text: str) -> str:
         self.history.append({"role": "user", "content": text})
+        fr = _lang() == "fr"
         messages = [
             {"role": "system", "content": self.system()},
-            {"role": "user", "content": "Who are you, and are you made by NVIDIA?"},
+            {
+                "role": "user",
+                "content": "Qui es-tu ?"
+                if fr
+                else "Who are you, and are you made by NVIDIA?",
+            },
             {
                 "role": "assistant",
-                "content": "I am Ultron, sir, an Artificial Intelligence created by your creator.",
+                "content": "Je suis Ultron, monsieur, une intelligence artificielle créée par votre créateur."
+                if fr
+                else "I am Ultron, sir, an Artificial Intelligence created by your creator.",
             },
             *self.history[-12:],
         ]
@@ -503,15 +558,15 @@ class Brain:
                         break
                     full += delta
                     pending += delta
-                    while m := re.match(r"^([\s\S]*?[.!?…।])(\s+)", pending):
-                        self.mouth.say(_persona(m.group(1)))
+                    while m := _SENTENCE_END.match(pending):
+                        self.mouth.say(_persona(m.group(1)), gen)
                         pending = pending[m.end() :]
         except Exception as exc:
             log.warning("Brain request failed: %s", exc)
-            full = full or "Sorry sir, I can't reach my brain right now."
-            pending = pending or full
+            if not full:  # sentences already spoken are not said again
+                full = pending = _phrase("no_brain")
         if gen == self.mouth.gen:
-            self.mouth.say(_persona(pending))
+            self.mouth.say(_persona(pending), gen)
         # History goes back to the cloud, so it keeps "my creator" (no name).
         self.history.append({"role": "assistant", "content": full.strip()})
         return full
@@ -611,6 +666,7 @@ class Ears:
             heard = f"{heard.strip()} | {listen(second).strip()}"
             hit = _wake_heard(heard.split(" | ", 1)[1])
         log.info("Wake check: %r -> %s", heard.strip()[:80], "WAKE" if hit else "no")
+        self.last_heard = heard.split(" | ")[-1]
         return hit
 
     def run(self) -> None:
@@ -662,8 +718,19 @@ class Ears:
                 self.app.set_state("paused")
                 continue
             level = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
+            asking = self.app.brain.busy
+            if (
+                self.app.conversing
+                and not mouth.speaking
+                and not asking
+                and time.time() - mouth.last_spoke > s["follow_up_s"]
+            ):
+                # The follow-up window is over: "Ultron" is needed again (privacy: the
+                # room isn't transcribed after a reminder or a finished chat).
+                self.app.conversing = False
             follow = (
                 not mouth.speaking
+                and not asking  # a second request mid-answer would interleave two replies
                 and time.time() - mouth.last_spoke < s["follow_up_s"]
                 and self.app.conversing
             )
@@ -697,7 +764,10 @@ class Ears:
                 )
                 frames = [*pre, *frames]
                 pre.clear()
-                if self.is_wake(wake, audio):
+                if (
+                    self.is_wake(wake, audio)
+                    and not (echoing and mouth.echo(getattr(self, "last_heard", "")))
+                ):  # Ultron saying its own name ("Je suis Ultron...") is not a wake call
                     mouth.stop()
                     self.app.set_state("hearing")
                     self._hear(stream, stt, frames, noise, wake_word=True)
@@ -709,7 +779,13 @@ class Ears:
                 pre.append(chunk)
                 noise = noise * 0.98 + level * 0.02 if not mouth.speaking else noise
                 self.app.set_state(
-                    "speaking" if mouth.speaking else "follow" if follow else "idle"
+                    "speaking"
+                    if mouth.speaking
+                    else "thinking"
+                    if asking
+                    else "follow"
+                    if follow
+                    else "idle"
                 )
 
     def _barge_in(self, stt, audio: np.ndarray) -> bool:
@@ -779,10 +855,11 @@ class Ears:
         if self.app.mouth.echo(text):
             log.info("Ignored: Ultron's own voice")
             return
-        if _STOP.match(text):
+        if _STOP.match(text) and (self.app.mouth.speaking or self.app.brain.busy):
             self.app.mouth.stop()
             self.app.conversing = False
             return
+        # Otherwise "annule"/"stop" goes to the brain too: it discards a pending draft there.
         self.app.conversing = True
         threading.Thread(target=self.app.brain.ask, args=(text,), daemon=True).start()
 
