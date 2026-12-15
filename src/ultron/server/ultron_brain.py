@@ -544,7 +544,10 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     try:
         r = httpx.post(f"{OMNIROUTE}/v1/chat/completions", json=body, timeout=60)
         r.raise_for_status()
-        return r.json()["choices"][0]["message"]
+        msg = r.json()["choices"][0]["message"]
+        if not (msg.get("content") or "").strip() and not msg.get("tool_calls"):
+            raise ValueError("empty cloud answer")
+        return msg
     except Exception as exc:
         logger.warning("Cloud brain failed (%s); using local %s", exc, LOCAL_MODEL)
         return _local(messages, tools)
@@ -573,7 +576,10 @@ def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dic
                 data = line[5:].strip()
                 if data == "[DONE]":
                     break
-                choice = (json.loads(data).get("choices") or [{}])[0]
+                chunk = json.loads(data)
+                if chunk.get("error"):  # an error sent inside a 200 stream
+                    raise RuntimeError(str(chunk["error"])[:200])
+                choice = (chunk.get("choices") or [{}])[0]
                 delta = choice.get("delta") or choice.get("message") or {}
                 if delta.get("content"):
                     content += delta["content"]
@@ -593,8 +599,12 @@ def _chat_stream(messages: list[dict[str, Any]]):  # -> Generator[str, None, dic
                         slot["function"]["name"] or fn.get("name") or ""
                     )
                     slot["function"]["arguments"] += fn.get("arguments") or ""
+        if not content.strip() and not calls:
+            # OmniRoute answers 200 and streams keepalives while its providers are
+            # rate-limited, then closes with nothing: Ultron would stay silent.
+            raise ValueError("empty cloud answer")
     except Exception as exc:
-        if content or calls:
+        if content.strip() or calls:
             raise
         logger.warning(
             "Cloud brain stream failed (%s); using local %s", exc, LOCAL_MODEL
@@ -1283,6 +1293,12 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                     },
                 ]
                 continue
+            if not shown:  # never leave the user with silence
+                yield (
+                    "Désolé monsieur, je n'ai pas de réponse. Pouvez-vous répéter ?"
+                    if server_lang() == "fr"
+                    else "Sorry, I have no answer to that. Could you say it again?"
+                )
             return
         convo.append(
             {
