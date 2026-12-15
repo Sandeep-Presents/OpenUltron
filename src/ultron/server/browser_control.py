@@ -14,15 +14,34 @@ the browser and other threads hand it jobs through a queue.
 
 from __future__ import annotations
 
+import os
 import queue
 import re
 import threading
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
 from ultron.core.paths import get_config_dir
 
 PROFILE_DIR = get_config_dir() / "ultron-edge-profile"
+
+
+def _browser_binary() -> dict[str, str]:
+    """Edge if installed, else Brave (same engine). Ultron keeps its own profile."""
+    roots = [
+        root
+        for key in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")
+        if (root := os.environ.get(key))
+    ]
+    if any(Path(r, "Microsoft/Edge/Application/msedge.exe").exists() for r in roots):
+        return {"channel": "msedge"}
+    for root in roots:
+        exe = Path(root, "BraveSoftware/Brave-Browser/Application/brave.exe")
+        if exe.exists():
+            return {"executable_path": str(exe)}
+    return {"channel": "msedge"}
+
 
 TOOLS = [
     {
@@ -160,7 +179,7 @@ class _Worker:
             PROFILE_DIR.mkdir(parents=True, exist_ok=True)
             self._ctx = self._pw.chromium.launch_persistent_context(
                 str(PROFILE_DIR),
-                channel="msedge",
+                **_browser_binary(),
                 headless=False,
                 no_viewport=True,
                 # Keep Edge's sandbox ON (Playwright disables it by default):
@@ -221,9 +240,10 @@ def _ultron_edge_hwnd() -> int | None:
     pids = set()
     for p in psutil.process_iter(["name", "cmdline"]):
         try:
-            if (p.info["name"] or "").lower() == "msedge.exe" and profile in " ".join(
-                p.info["cmdline"] or []
-            ).lower():
+            if (p.info["name"] or "").lower() in (
+                "msedge.exe",
+                "brave.exe",
+            ) and profile in " ".join(p.info["cmdline"] or []).lower():
                 pids.add(p.pid)
         except psutil.Error:
             pass
