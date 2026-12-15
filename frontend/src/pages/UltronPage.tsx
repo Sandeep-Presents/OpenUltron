@@ -1030,6 +1030,7 @@ export function UltronPage() {
     };
 
     const frame = (t: number) => {
+      cancelAnimationFrame(raf); // the background ticker may call this too
       raf = requestAnimationFrame(frame);
       const p = phaseRef.current;
       const micLevel = rms(micAnalyserRef.current);
@@ -1109,7 +1110,14 @@ export function UltronPage() {
       drawSphere(g, mesh, c, size * 0.26, t, lvl, col);
     };
     raf = requestAnimationFrame(frame);
+    // Animation frames stop in a background tab, which would stop voice detection
+    // too. A worker's timer keeps running there.
+    const ticker = new Worker(new URL('../lib/ticker.worker.ts', import.meta.url), { type: 'module' });
+    ticker.onmessage = () => {
+      if (document.hidden) frame(performance.now());
+    };
     return () => {
+      ticker.terminate();
       cancelAnimationFrame(raf);
       orb?.dispose();
     };
