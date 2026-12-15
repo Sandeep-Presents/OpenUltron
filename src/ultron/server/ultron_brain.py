@@ -1311,10 +1311,27 @@ async def ultron_voice_check(request: Request, rate: int = 16000) -> dict[str, A
 
     if not voice_id.active():
         return {"owner": True, "score": None}
-    body = await request.body()
-    if not 8000 <= rate <= 96000 or len(body) > rate * 2 * 30:
-        raise HTTPException(status_code=413, detail="Clip too long")
-    pcm = np.frombuffer(body[: len(body) // 2 * 2], np.int16).astype(np.float32)
+    if not 8000 <= rate <= 96000:
+        raise HTTPException(status_code=400, detail="Sample rate must be between 8000 and 96000 Hz")
+
+    max_bytes = rate * 2 * 30  # 16-bit mono PCM, at most 30 seconds
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > max_bytes:
+                raise HTTPException(status_code=413, detail="Clip too long")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length") from None
+
+    # Do not call request.body(): it buffers the entire upload before a size
+    # check, allowing an oversized request to consume unbounded memory.
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > max_bytes:
+            raise HTTPException(status_code=413, detail="Clip too long")
+        body.extend(chunk)
+
+    pcm = np.frombuffer(bytes(body[: len(body) // 2 * 2]), np.int16).astype(np.float32)
     clip = np.interp(  # resample to 16 kHz
         np.arange(0, len(pcm), rate / voice_id.SR), np.arange(len(pcm)), pcm / 32768
     ).astype(np.float32)

@@ -89,3 +89,26 @@ def test_voice_check_takes_raw_pcm(tmp_path, monkeypatch):
     assert c.post(url, content=pcm).json()["owner"] is False
     assert got == [32000]  # resampled to 16 kHz
     voice_id._owner.cache_clear()
+
+def test_voice_check_stops_reading_when_upload_exceeds_limit(monkeypatch):
+    import asyncio
+
+    import pytest
+    from fastapi import HTTPException
+
+    from ultron.server import ultron_brain
+
+    monkeypatch.setattr(voice_id, "active", lambda: True)
+
+    class OversizedRequest:
+        headers = {"host": "127.0.0.1"}
+
+        async def stream(self):
+            # One chunk already exceeds the 30-second limit at 8 kHz.
+            yield b"\\0" * (8000 * 2 * 30 + 1)
+            raise AssertionError("The endpoint continued reading an oversized body")
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(ultron_brain.ultron_voice_check(OversizedRequest(), rate=8000))
+
+    assert exc_info.value.status_code == 413
