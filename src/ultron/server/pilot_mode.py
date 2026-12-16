@@ -143,11 +143,11 @@ class _Stop:
             time.sleep(0.025)
 
     def mark(self) -> None:  # where our last action left the pointer
-        self.cursor = _cursor()
+        self.cursor = _cursor_pos()
 
     def moved(self) -> bool:
         if self.cursor and not self.why:
-            x, y = _cursor()
+            x, y = _cursor_pos()
             if abs(x - self.cursor[0]) + abs(y - self.cursor[1]) > MOVED_PX:
                 self.why = "You moved the mouse, so I stopped."
         return bool(self.why)
@@ -156,7 +156,7 @@ class _Stop:
         self._done.set()
 
 
-def _cursor() -> tuple[int, int]:
+def _cursor_pos() -> tuple[int, int]:
     pt = (ctypes.c_long * 2)()
     ctypes.windll.user32.GetCursorPos(pt)
     return pt[0], pt[1]
@@ -188,11 +188,11 @@ def _status(text: str) -> None:
 def _screen(conv: str, run_tool, opened: str = "") -> str:  # noqa: ANN001
     """A window and its numbered controls, as the model sees them: the app just
     opened (it may take a moment to appear), else the one in front."""
-    for _ in range(8 if opened else 0):
+    for _ in range(20 if opened else 0):
         got = run_tool(conv, "desktop_elements", {"app": opened}, "")
         if _WINDOW.search(got):
             return _plain(got)
-        time.sleep(0.4)
+        time.sleep(0.15)
     return _plain(run_tool(conv, "desktop_elements", {"app": ""}, ""))
 
 
@@ -290,7 +290,48 @@ def _do(  # noqa: ANN001
     return ""
 
 
-def run(conv: str, said: str, run_tool=None):  # noqa: ANN001  -> Iterator[str]
+# "open Calculator" / "open Calculator and add 12 and 30": the open needs no model
+_OPEN_FIRST = re.compile(
+    r"^(?:please\s+)?(?:open|launch|start|go to)\s+(.+?)"
+    r"(?:\s*(?:,|\band then\b|\band\b)\s+(.+?))?[.!]?$",
+    re.I,
+)
+_NUMS = re.compile(r"\d[\d,.]*\d|\d")
+
+
+def _opened_name(text: str) -> str:
+    """What to read after an open: an app, or a site's browser window ("example")."""
+    if _SITE.match(text):
+        return re.sub(r"^(https?://)?(www\.)?", "", text).split(".")[0]
+    return text
+
+
+def _seen(text: str, screen: str) -> bool:
+    """A "done" whose every number is on screen ("12 + 30 = 42") needs no model round
+    to confirm. ponytail: numbers only; a done with none is checked by the model."""
+    nums = [n.replace(",", "") for n in _NUMS.findall(text)]
+    return bool(nums) and all(n in screen.replace(",", "") for n in nums)
+
+
+def _cursor(**kw: Any) -> None:
+    """Update Pilot's floating cursor (no-op where there is none, e.g. tests)."""
+    from ultron.server import desktop_control
+
+    if hasattr(desktop_control, "CURSOR"):
+        desktop_control.CURSOR.update(kw)
+
+
+def _label(cmd: str, a: dict[str, Any]) -> str:
+    if cmd == "click":
+        return a["name"] or f"#{a['id']}"
+    if cmd in ("press", "scroll"):
+        return a["keys"]
+    if cmd == "wait":
+        return f"{a['ms']} ms"
+    return "" if cmd == "type" else a.get("text", "")
+
+
+def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915  -> Iterator[str]
     """Do the request, yielding what Ultron says. Ends on done, Esc twice or a nudge."""
     from ultron.server import desktop_control, ultron_brain
 
@@ -301,11 +342,58 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001  -> Iterator[str]
     stop = _Stop()
     STATE.update(step=0, since=time.time(), took=0.0)
     desktop_control.GLIDE = True  # the pointer flies to each target, so you see it move
+    if hasattr(desktop_control, "CURSOR"):  # the floating cursor starts at the pointer
+        from ultron import pilot_cursor
+
+        x, y = _cursor_pos()
+        _cursor(
+            x=x,
+            y=y,
+            state="thinking",
+            verb="",
+            label="reading the screen",
+            step=0,
+            typed="",
+            target=None,
+            linger=0.0,
+        )
+        pilot_cursor.start()
     done_lines: list[str] = []
     opened = ""  # an app Pilot just opened: read that window, not whatever is in front
+    linger = 2.5  # how long the cursor's last chip stays
+
+    def finish(text: str, state: str) -> str:
+        _status(state)
+        _cursor(
+            state=state if state != "waiting for your yes" else "confirm",
+            verb="",
+            label=text[:56],
+            typed="",
+            linger=time.time() + linger,
+        )
+        return text
+
     try:
+        if first := _OPEN_FIRST.match(said.strip()):  # no model for the open itself
+            _status(f'open "{first[1]}"')
+            STATE["step"] = 1
+            _cursor(state="flying", verb="open", label=first[1][:40], step=1)
+            result = _do(conv, "open", {"text": first[1]}, said, stop, run_tool, "")
+            ok = not re.match(r"I couldn't|That isn't|Nothing to", result)
+            done_lines.append(f'open "{first[1]}" -> {result[:160]}')
+            if result.startswith("Prepared but NOT done"):
+                yield finish(
+                    ultron_brain._announce(ultron_brain._DRAFTS[conv]),
+                    "waiting for your yes",
+                )
+                return
+            if ok and not first[2]:
+                yield finish(result, "done")
+                return
+            opened = _opened_name(first[1]) if ok else ""
         for _ in range(ROUNDS):
             _status("looking")
+            _cursor(state="thinking", verb="", label="looking", typed="")
             screen, opened = _screen(conv, run_tool, opened), ""
             # Act in the window just read, even if another one jumps in front meanwhile.
             m = _WINDOW.search(screen)
@@ -335,45 +423,56 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001  -> Iterator[str]
                     yield a["text"] + " "
                     continue
                 if cmd == "done":
-                    if acted:  # claimed without seeing the result: look first
+                    # claimed right after acting: fine if the screen shows its numbers,
+                    # else look again with the model before believing it
+                    if acted and not _seen(a["text"], _screen(conv, run_tool)):
                         break
-                    _status("done")
-                    yield a["text"]
+                    yield finish(a["text"], "done")
                     return
                 _status(line.strip()[:60])
                 STATE["step"] += 1
+                _cursor(
+                    state="flying",
+                    verb=cmd,
+                    label=_label(cmd, a)[:40],
+                    step=STATE["step"],
+                    typed="",
+                    target=None,
+                )
                 result = _do(conv, cmd, a, said, stop, run_tool, app)
+                _cursor(state="idle")
                 stop.mark()
                 done_lines.append(f"{line.strip()} -> {result[:160]}")
                 acted = True
                 if result.startswith("Prepared but NOT done"):
-                    _status("waiting for your yes")
-                    yield ultron_brain._announce(ultron_brain._DRAFTS[conv])
+                    linger = 8.0
+                    yield finish(
+                        ultron_brain._announce(ultron_brain._DRAFTS[conv]),
+                        "waiting for your yes",
+                    )
                     return
                 if cmd in _CHANGES:
-                    # read what just opened, not whatever is still in front:
-                    # "Calculator", or for a site its browser window ("example")
-                    site = _SITE.match(a["text"])
-                    opened = (
-                        re.sub(r"^(https?://)?(www\.)?", "", a["text"]).split(".")[0]
-                        if site
-                        else a["text"]
-                    )
+                    opened = _opened_name(a["text"])
                     break  # look at the new screen before going on
             if stop.why:
-                _status("stopped")
-                yield stop.why
+                yield finish(stop.why, "stopped")
                 return
             if not acted:
-                _status("done")
-                yield "Done." if done_lines else "I couldn't work out what to do there."
+                yield finish(
+                    "Done." if done_lines else "I couldn't work out what to do there.",
+                    "done",
+                )
                 return
-        _status("done")
-        yield "I stopped after several steps; tell me if there's more to do."
+        yield finish(
+            "I stopped after several steps; tell me if there's more to do.", "done"
+        )
     except Exception as exc:
         logger.warning("Pilot run failed: %s", exc)
-        _status("error")
-        yield "Pilot mode hit a problem talking to my brain. Try again in a moment."
+        _cursor(state="error")
+        yield finish(
+            "Pilot mode hit a problem talking to my brain. Try again in a moment.",
+            "error",
+        )
     finally:
         desktop_control.GLIDE = False
         stop.close()
@@ -397,6 +496,11 @@ if __name__ == "__main__":  # self-check of the command parser
     assert parse("scroll up") == ("scroll", {"keys": "pageup"})
     assert parse("wait 9000") == ("wait", {"ms": 3000})
     assert parse("I will now click") is None and parse("click") is None
+    m = _OPEN_FIRST.match("Open Calculator and add 12 and 30")
+    assert (m[1], m[2]) == ("Calculator", "add 12 and 30")
+    assert _OPEN_FIRST.match("open github.com")[2] is None
+    assert _seen("12 + 30 = 42.", '"Display is 42", "Expression is 12 + 30="')
+    assert not _seen("It's 43.", '"Display is 42"') and not _seen("Opened.", "x")
     assert list(_lines(["cli", "ck #1\nty", 'pe "a"\n', "done"])) == [
         "click #1",
         'type "a"',

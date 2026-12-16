@@ -222,19 +222,46 @@ GLIDE = (
 )
 
 
-def _glide(x: int, y: int, ms: int = 250) -> None:
-    """Move the real pointer to (x, y) along a short arc, easing in and out."""
+# Pilot's floating cursor (drawn by pilot_cursor): where it is and what it shows.
+CURSOR: dict[str, Any] = {
+    "x": 0.0,
+    "y": 0.0,
+    "state": "idle",
+    "verb": "",
+    "label": "",
+    "step": 0,
+    "typed": "",
+    "target": None,
+    "target_t": 0.0,
+    "click_t": 0.0,
+    "hidden": False,
+    "linger": 0.0,
+}
+
+
+def aim(el: Any) -> None:
+    """Pilot: lock the cursor's brackets onto a control before acting on it."""
+    if GLIDE and el.w and el.h:
+        CURSOR.update(
+            target=(el.x - el.w / 2, el.y - el.h / 2, el.x + el.w / 2, el.y + el.h / 2),
+            target_t=time.time(),
+        )
+
+
+def _glide(x: int, y: int) -> None:
+    """Fly the pointer and Pilot's cursor to (x, y) on a short arc: 250-450 ms."""
+    from ultron.cursor_render import flight
+
     pt = (ctypes.c_long * 2)()
     _user32.GetCursorPos(pt)
-    x0, y0 = pt[0], pt[1]
-    lift = min(120, (abs(x - x0) + abs(y - y0)) // 5)
-    steps = 24
+    p0 = (pt[0], pt[1])
+    ms = 250 + min(200, math.dist(p0, (x, y)) / 5)
+    CURSOR["state"] = "flying"
+    steps = 30
     for i in range(1, steps + 1):
-        t = 0.5 - 0.5 * math.cos(math.pi * i / steps)
-        _user32.SetCursorPos(
-            int(x0 + (x - x0) * t),
-            int(y0 + (y - y0) * t - lift * math.sin(math.pi * t)),
-        )
+        px, py = flight(p0, (x, y), i / steps)
+        CURSOR.update(x=px, y=py)
+        _user32.SetCursorPos(int(px), int(py))
         time.sleep(ms / 1000 / steps)
 
 
@@ -243,6 +270,7 @@ def click_at(x: int, y: int, *, double: bool = False, right: bool = False) -> No
     down, up = (0x0008, 0x0010) if right else (0x0002, 0x0004)
     if GLIDE:
         _glide(int(x), int(y))
+        CURSOR.update(x=x, y=y, state="click", click_t=time.time())
     _user32.SetCursorPos(int(x), int(y))
     time.sleep(0.05)
     for _ in range(2 if double else 1):
@@ -270,6 +298,8 @@ def type_text(text: str) -> None:
         _fields_ = [("type", w.DWORD), ("u", _U)]
 
     for ch in text:
+        if GLIDE:  # Pilot's chip shows the text as it goes in
+            CURSOR.update(state="typing", typed=CURSOR["typed"] + ch)
         if ch == "\n":
             press("enter")
             continue
@@ -645,8 +675,12 @@ def _locate(win: Any, target: str) -> tuple[int, int] | None:
     focus(
         win.NativeWindowHandle
     )  # the picture is of the screen: another app may cover it
+    CURSOR["hidden"] = True  # Pilot's cursor must not be in the picture
     time.sleep(0.3)
-    img = ImageGrab.grab(bbox=box).convert("RGB")
+    try:
+        img = ImageGrab.grab(bbox=box).convert("RGB")
+    finally:
+        CURSOR["hidden"] = False
     draw, font = ImageDraw.Draw(img), ImageFont.load_default(size=15)
     for n, e in enumerate(marks, 1):
         # in the control's top-left corner: a tag on its centre hid small icons (the
@@ -797,6 +831,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                     "action": "click",
                     "args": payload,
                 }
+            aim(ctrl)
             return execute("click", {**payload, "at": [ctrl.x, ctrl.y]})  # this one
 
         if name == "desktop_point":
@@ -822,12 +857,27 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 if ctrl.password:
                     return "That's a password field, so I won't type into it. Please type it yourself."
                 focus(win.NativeWindowHandle)
+                aim(ctrl)
                 click_at(ctrl.x, ctrl.y)
             elif not focus(win.NativeWindowHandle):
                 return f"Windows wouldn't let me focus {win.Name}."
             focused = auto.GetFocusedControl()
             if focused is not None and getattr(focused, "IsPassword", False):
                 return "The focused field is a password field, so I won't type into it."
+            if GLIDE and not field and focused is not None:  # Pilot: fly to the field
+                r = focused.BoundingRectangle
+                if r.right > r.left:
+                    el = _El(
+                        "",
+                        "",
+                        (r.left + r.right) // 2,
+                        (r.top + r.bottom) // 2,
+                        False,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                    )
+                    aim(el)
+                    _glide(el.x, el.y)
             type_text(text)
             return f"Typed into {field or win.Name}."
 

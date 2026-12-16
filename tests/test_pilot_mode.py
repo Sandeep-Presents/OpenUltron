@@ -55,7 +55,7 @@ def test_runs_each_line_and_looks_again_after_open(monkeypatch):
             'done "It\'s 42, sir."',
         ],
     )
-    said = list(p.run("t", "open calculator and add 12 and 30", run_tool))
+    said = list(p.run("t", "add 12 and 30 on the calculator", run_tool))
     acts = [c for c in calls if c[0] != "desktop_elements"]
     assert acts == [
         ("open_app", {"name": "Calculator"}),
@@ -80,7 +80,7 @@ def test_a_risky_click_waits_for_yes(monkeypatch):
 
 def test_websites_open_in_the_browser(monkeypatch):
     calls, run_tool = _setup(monkeypatch, ['open "github.com"\n', 'done "Opened."'])
-    list(p.run("t", "open github", run_tool))
+    list(p.run("t", "show me github", run_tool))
     assert ("open_website", {"url_or_search": "github.com"}) in calls
 
 
@@ -105,7 +105,7 @@ def test_moving_the_mouse_between_actions_stops(monkeypatch):
 
 def test_after_open_it_reads_the_opened_app_not_the_front_window(monkeypatch):
     calls, run_tool = _setup(monkeypatch, ['open "Calculator"\n', 'done "Open."'])
-    list(p.run("t", "open calculator", run_tool))
+    list(p.run("t", "bring up calculator", run_tool))
     looks = [a["app"] for n, a in calls if n == "desktop_elements"]
     assert looks == ["", "Calculator"]
 
@@ -156,5 +156,17 @@ def test_open_reuses_an_open_app_and_tab(monkeypatch):
 
 def test_after_opening_a_site_it_reads_the_browser_window_for_it(monkeypatch):
     calls, run_tool = _setup(monkeypatch, ['open "www.example.com"\n', 'done "Open."'])
-    list(p.run("t", "open example.com", run_tool))
+    list(p.run("t", "visit example.com", run_tool))
     assert [a["app"] for n, a in calls if n == "desktop_elements"] == ["", "example"]
+
+
+def test_a_leading_open_runs_without_the_model(monkeypatch):
+    calls, run_tool = _setup(monkeypatch, ['type "12+30="\n', 'done "42."'])
+    said = list(p.run("t", "Open Calculator and add 12 and 30", run_tool))
+    assert calls[0] == ("open_app", {"name": "Calculator"})  # before any model call
+    assert calls[1] == ("desktop_elements", {"app": "Calculator"})
+    assert said == ["42."]
+
+    calls, run_tool = _setup(monkeypatch, [])  # just "open X": no model at all
+    assert list(p.run("t", "open Notepad", run_tool)) == ["ok"]
+    assert calls == [("open_app", {"name": "Notepad"})]
