@@ -73,6 +73,7 @@ def gpu(monkeypatch, tmp_path):
     monkeypatch.setattr(g, "read_settings", fake.read)
     monkeypatch.setattr(g, "apply", fake.apply)
     monkeypatch.setattr(g, "run_benchmark", fake.bench)
+    monkeypatch.setattr(g, "gpu_busy", lambda threshold=10.0: [])
     # Never close or start real apps from a test.
     monkeypatch.setattr(g, "QUIETED", tmp_path / "closed_apps.json")
     fake.calls = []
@@ -220,6 +221,12 @@ class _Proc:
             raise psutil.AccessDenied()
         self.terminated = True
 
+    def wait(self, timeout=None):
+        import psutil
+
+        if "Overlay" in self.info["name"]:  # sandboxed: ended, but can't be waited on
+            raise psutil.AccessDenied()
+
 
 def test_quiet_background_spares_roblox_claude_and_elevated(monkeypatch, tmp_path):
     import psutil
@@ -235,7 +242,6 @@ def test_quiet_background_spares_roblox_claude_and_elevated(monkeypatch, tmp_pat
         _Proc("NVIDIA Overlay.exe", r"C:\NVIDIA\NVIDIA Overlay.exe"),
     ]
     monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: iter(procs))
-    monkeypatch.setattr(psutil, "wait_procs", lambda ps, timeout=None: ([], []))
     closed = g.quiet_background()
     assert [c["name"] for c in closed] == ["lively", "nvidia overlay"]
     assert [c["reopen"] for c in closed] == [True, False]
@@ -299,3 +305,77 @@ def test_package_app_id_reads_the_family_from_the_folder(monkeypatch):
     assert g._package_app_id(exe) == "12030rocksdanister.LivelyWallpaper_97hta!App"
     assert "'12030rocksdanister.LivelyWallpaper_97hta!*'" in seen[0]
     assert g._package_app_id(r"C:\Program Files\Google\x.exe") is None
+
+
+# -- another program on the GPU ----------------------------------------------------
+
+
+def test_gpu_busy_reads_3d_and_compute_users(monkeypatch):
+    out = "\n".join(
+        [
+            "pid_28228_luid_0x0_phys_0_eng_0_engtype_3D=27,1",
+            "pid_28228_luid_0x0_phys_0_eng_5_engtype_Copy=40",
+            "pid_9_luid_0x0_phys_0_eng_1_engtype_Compute_0=55.5",
+            "pid_2176_luid_0x0_phys_0_eng_0_engtype_3D=30",
+            "pid_29948_luid_0x0_phys_0_eng_0_engtype_3D=20",
+            "pid_37672_luid_0x0_phys_0_eng_0_engtype_3D=4.7",
+        ]
+    )
+    monkeypatch.setattr(
+        g.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": out})()
+    )
+    names = {
+        28228: "blender",
+        9: "Resolve",
+        2176: "dwm",
+        29948: "Lively",
+        37672: "msedge",
+    }
+    monkeypatch.setattr(g, "_proc_name", lambda pid: names[pid])
+    assert g.gpu_busy() == [
+        {"pid": 9, "name": "Resolve", "gpu_pct": 55.5},
+        {"pid": 28228, "name": "blender", "gpu_pct": 27.1},
+    ]
+
+
+def test_tuning_does_not_start_while_the_gpu_is_busy(gpu, monkeypatch):
+    g._STATE["running"] = False  # no tune going on
+    monkeypatch.setattr(g, "game_exe", lambda: "Cyberpunk2077.exe")
+    monkeypatch.setattr(
+        g,
+        "gpu_busy",
+        lambda threshold=10.0: [{"pid": 1, "name": "blender", "gpu_pct": 27}],
+    )
+    out = g.start_tuning("both")
+    assert out["started"] is False and "blender" in out["why"]
+    assert gpu.runs == [] and gpu.calls == []
+
+
+def test_a_busy_gpu_mid_tune_stops_and_restores(gpu, monkeypatch):
+    busy = [{"pid": 1, "name": "blender", "gpu_pct": 27}]
+    first = gpu.bench
+
+    def bench(stop=None):
+        if gpu.runs:
+            return {"ok": False, "reason": "gpu_busy", "busy": busy}
+        return first(stop)
+
+    monkeypatch.setattr(g, "run_benchmark", bench)
+    said = []
+    monkeypatch.setattr(g, "_say", said.append)
+    g._tune("overclock", 210, 30, 5)
+    assert g._STATE["error"] == "gpu_busy"
+    assert gpu.s == {"core_mhz": 100, "mem_mhz": 2000, "power_limit": 100}
+    assert "blender" in said[0] and gpu.calls == ["quiet", "reopen"]
+
+
+def test_benchmark_tool_checks_the_gpu_before_closing_apps(gpu, monkeypatch):
+    g._STATE["running"] = False  # no tune going on
+    monkeypatch.setattr(
+        g,
+        "gpu_busy",
+        lambda threshold=10.0: [{"pid": 1, "name": "blender", "gpu_pct": 27}],
+    )
+    out = json.loads(g.execute("gpu_benchmark", {}))
+    assert out["reason"] == "gpu_busy" and "blender" in out["why"]
+    assert gpu.calls == [] and gpu.runs == []

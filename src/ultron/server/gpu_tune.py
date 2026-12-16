@@ -301,6 +301,109 @@ def _kill_game() -> None:
     )
 
 
+def _game_window() -> int | None:
+    """The game's visible top-level window, if it has one yet."""
+    import psutil
+
+    pids = {
+        p.pid
+        for p in psutil.process_iter(["name"])
+        if (p.info["name"] or "").lower() == _EXE.lower()
+    }
+    if not pids:
+        return None
+    user32 = ctypes.windll.user32
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd: int, _lp: int) -> bool:
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value in pids and user32.IsWindowVisible(hwnd):
+            found.append(hwnd)
+            return False
+        return True
+
+    user32.EnumWindows(each, 0)
+    return found[0] if found else None
+
+
+def _keep_game_in_front() -> bool:
+    """Bring the game to the front; True if it is the foreground window.
+
+    Started by Ultron's background server, the game opens behind other windows,
+    and a game in the background is capped (the NVIDIA driver's background
+    frame limit: the first real run measured 12.8 fps average, 20.5 max).
+    """
+    hwnd = _game_window()
+    if hwnd is None:
+        return False
+    if ctypes.windll.user32.GetForegroundWindow() == hwnd:
+        return True
+    try:
+        from ultron.server.desktop_control import focus
+
+        return bool(focus(hwnd))
+    except Exception:
+        return False
+
+
+# GPU users that don't skew a benchmark: the desktop compositor, the kernel and
+# the game itself (background apps in _QUIET are closed before the run).
+_GPU_OK = {"dwm", "system", "idle", "csrss", _EXE.lower().removesuffix(".exe")}
+
+
+def _proc_name(pid: int) -> str:
+    import psutil
+
+    try:
+        return psutil.Process(pid).name().removesuffix(".exe")
+    except psutil.Error:
+        return ""
+
+
+def gpu_busy(threshold: float = 10.0) -> list[dict[str, Any]]:
+    """Other programs drawing or computing on the GPU (e.g. a Blender render).
+
+    Two real runs during a Blender render measured 13 fps instead of the
+    card's real figure: a benchmark sharing the GPU says nothing.
+    """
+    cmd = (
+        "(Get-Counter '\\GPU Engine(*)\\Utilization Percentage' -SampleInterval 2 "
+        "-MaxSamples 1 -ErrorAction SilentlyContinue).CounterSamples | "
+        "Where-Object { $_.CookedValue -gt 1 } | "
+        "ForEach-Object { $_.InstanceName + '=' + [math]::Round($_.CookedValue, 1) }"
+    )
+    out = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout
+    use: dict[int, float] = {}
+    for line in out.splitlines():
+        inst, _, val = line.strip().rpartition("=")
+        m = re.match(r"pid_(\d+)_.*engtype_(.+)$", inst, re.I)
+        if not m or not re.search(r"3d|compute|cuda|graphics", m.group(2), re.I):
+            continue
+        try:
+            pct = float(val.replace(",", "."))
+        except ValueError:
+            continue
+        pid = int(m.group(1))
+        use[pid] = max(use.get(pid, 0.0), pct)
+    busy = []
+    for pid, pct in use.items():
+        name = _proc_name(pid)
+        if pct < threshold or not name:
+            continue
+        if name.lower() in _GPU_OK or name.lower() in _QUIET:
+            continue
+        busy.append({"pid": pid, "name": name, "gpu_pct": pct})
+    return sorted(busy, key=lambda b: b["gpu_pct"], reverse=True)
+
+
 def _driver_reset_since(start: float) -> bool:
     """A display driver timeout/reset (TDR) logged since `start`."""
     minutes = max(1, int((time.time() - start) / 60) + 1)
@@ -329,6 +432,9 @@ def run_benchmark(
     if _running():
         _kill_game()
         time.sleep(5)
+    busy = gpu_busy()
+    if busy:  # a render or another game on the GPU would skew the result
+        return {"ok": False, "reason": "gpu_busy", "busy": busy}
     folder = results_dir()
     before = {p.name for p in folder.glob("benchmark_*")} if folder.exists() else set()
     start = time.time()
@@ -339,6 +445,7 @@ def run_benchmark(
         cwd=str(exe.parent),
     )
     samples: list[dict[str, float]] = []
+    in_front = behind = 0
     seen_game = False
     summary: dict[str, Any] | None = None
     reason = "timeout"
@@ -350,6 +457,10 @@ def run_benchmark(
         running = _running()
         seen_game = seen_game or running
         if running:
+            if _keep_game_in_front():
+                in_front += 1
+            else:
+                behind += 1
             try:
                 s = sensors()
                 if (
@@ -398,6 +509,11 @@ def run_benchmark(
         "avg_core_mhz": avg("core_mhz"),
         "avg_voltage_v": avg("voltage_v"),
         "seconds": round(time.time() - start),
+        # Share of checks with the game in front: a run mostly behind other
+        # windows is frame-capped by the driver and not comparable.
+        "in_front_pct": round(100 * in_front / (in_front + behind))
+        if in_front + behind
+        else None,
     }
 
 
@@ -457,13 +573,17 @@ def quiet_background() -> list[dict[str, Any]]:
                 "reopen": _QUIET[name],
             }
         )
-    psutil.wait_procs(procs, timeout=5)
-    if closed:
+    if closed:  # saved first, so they are reopened whatever happens next
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         QUIETED.write_text(
             json.dumps({"pid": os.getpid(), "apps": closed}), encoding="utf-8"
         )
         _log("fermé : " + ", ".join(sorted({c["name"] for c in closed})))
+    for p in procs:
+        try:  # some sandboxed helpers can be ended but not waited on
+            p.wait(timeout=5)
+        except psutil.Error:
+            pass
     return closed
 
 
@@ -582,7 +702,9 @@ def _bench(label: str) -> dict[str, Any]:
     r = run_benchmark(_STOP)
     _STATE.setdefault("runs", []).append({"step": label, **r})
     _log(f"{label}: {r}")
-    if r["reason"] in ("not_installed", "did_not_start", "stopped"):
+    if r["reason"] == "gpu_busy":
+        _STATE["busy"] = r.get("busy", [])
+    if r["reason"] in ("not_installed", "did_not_start", "stopped", "gpu_busy"):
         raise _Abort(r["reason"])
     return r
 
@@ -734,7 +856,20 @@ def _summary(result: dict[str, Any]) -> str:
     )
 
 
+def _busy_names(busy: list[dict[str, Any]] | None = None) -> str:
+    busy = _STATE.get("busy", []) if busy is None else busy
+    return ", ".join(sorted({b["name"] for b in busy})) or "?"
+
+
 def _abort_text(code: str) -> str:
+    if code == "gpu_busy":
+        return (
+            f"Un autre programme utilise la carte graphique ({_busy_names()}) : le benchmark "
+            "serait faussé. J'ai arrêté et remis vos réglages ; relancez quand il a fini."
+            if _fr()
+            else f"Another program is using the graphics card ({_busy_names()}), so the "
+            "benchmark would be wrong. I stopped and put your settings back; try again when it's done."
+        )
     fr = {
         "not_installed": "Cyberpunk 2077 n'est pas installé, je ne peux pas lancer son benchmark.",
         "did_not_start": "Le benchmark de Cyberpunk ne s'est pas lancé. J'ai remis vos réglages.",
@@ -750,6 +885,17 @@ def _abort_text(code: str) -> str:
         "final_unstable": "The final check crashed; your previous settings are back.",
     }
     return (fr if _fr() else en).get(code, code)
+
+
+def _gpu_busy_text(busy: list[dict[str, Any]]) -> str:
+    names = _busy_names(busy)
+    return (
+        f"{names} utilise la carte graphique en ce moment : un benchmark serait faussé. "
+        "Relancez quand il a fini (par exemple quand le rendu est terminé)."
+        if _fr()
+        else f"{names} is using the graphics card right now, so a benchmark would be "
+        "wrong. Try again when it is done (for example when the render finishes)."
+    )
 
 
 def start_tuning(
@@ -768,6 +914,9 @@ def start_tuning(
         if game_exe() is None:
             return {"started": False, "why": _abort_text("not_installed")}
         read_settings()  # fails early if Afterburner is not running
+        busy = gpu_busy()
+        if busy:
+            return {"started": False, "why": _gpu_busy_text(busy), "busy": busy}
         mode = mode if mode in ("overclock", "undervolt", "both") else "both"
         _STOP.clear()
         _STATE.clear()
@@ -1004,6 +1153,11 @@ def execute(action: str, args: dict[str, Any]) -> str:
         if action == "gpu_benchmark":
             if _STATE.get("running"):
                 return "An auto-tune is running; wait for it to finish."
+            busy = gpu_busy()
+            if busy:  # checked before closing any app
+                return json.dumps(
+                    {"ok": False, "reason": "gpu_busy", "why": _gpu_busy_text(busy)}
+                )
             _quiet()
             try:
                 return json.dumps(
