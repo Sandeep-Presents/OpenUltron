@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import html
 import logging
+import secrets
 import threading
+import time
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
@@ -28,6 +31,30 @@ logger = logging.getLogger(__name__)
 # Module-level cache of connector instances (keyed by connector_id).
 _instances: Dict[str, Any] = {}
 _SYNC_STOP_TIMEOUT_SECONDS = 5.0
+
+# OAuth `state` values handed out by /oauth/start: state -> (connector, expiry).
+# The callback only accepts a code that comes back with one of them, so a page
+# can't feed this server someone else's authorization code (login CSRF).
+_OAUTH_STATES: Dict[str, tuple[str, float]] = {}
+_OAUTH_STATE_TTL_S = 600
+
+
+def _new_oauth_state(connector_id: str) -> str:
+    now = time.monotonic()
+    for key, (_cid, expiry) in list(_OAUTH_STATES.items()):
+        if expiry < now:
+            del _OAUTH_STATES[key]
+    state = secrets.token_urlsafe(32)
+    _OAUTH_STATES[state] = (connector_id, now + _OAUTH_STATE_TTL_S)
+    return state
+
+
+def _take_oauth_state(state: str, connector_id: str) -> bool:
+    """True once for a state handed out for this connector and not expired."""
+    entry = _OAUTH_STATES.pop(state, None) if state else None
+    return (
+        entry is not None and entry[0] == connector_id and entry[1] >= time.monotonic()
+    )
 
 
 def _knowledge_sources(connector_id: str, connector: Any = None) -> tuple[str, ...]:
@@ -779,6 +806,7 @@ def create_connectors_router():
             "redirect_uri": callback_url,
             "response_type": "code",
             "scope": " ".join(provider.scopes),
+            "state": _new_oauth_state(connector_id),
             **provider.extra_auth_params,
         }
         auth_url = f"{provider.auth_endpoint}?{urlencode(params)}"
@@ -794,6 +822,7 @@ def create_connectors_router():
         request: Request,
         code: str = "",
         error: str = "",
+        state: str = "",
     ):
         """Handle OAuth callback from the provider."""
         from fastapi.responses import HTMLResponse
@@ -817,7 +846,7 @@ def create_connectors_router():
                 content=(
                     f"<html><body style='{_style}'>"
                     f"<h2 style='color:#ef4444'>Authorization Failed</h2>"
-                    f"<p>{error}</p>"
+                    f"<p>{html.escape(error)}</p>"
                     "<script>setTimeout(()=>window.close(),3000)</script>"
                     "</body></html>"
                 ),
@@ -826,6 +855,10 @@ def create_connectors_router():
 
         if not code:
             raise HTTPException(400, "Missing authorization code")
+        if not _take_oauth_state(state, connector_id):
+            raise HTTPException(
+                400, "Unknown or expired OAuth state; start the connection again."
+            )
 
         provider = get_provider_for_connector(connector_id)
         if not provider:
@@ -850,7 +883,7 @@ def create_connectors_router():
                 content=(
                     f"<html><body style='{_style}'>"
                     f"<h2 style='color:#ef4444'>Token Exchange Failed</h2>"
-                    f"<p>{exc}</p>"
+                    f"<p>{html.escape(str(exc))}</p>"
                     "</body></html>"
                 ),
                 status_code=500,

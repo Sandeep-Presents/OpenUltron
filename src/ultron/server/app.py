@@ -180,6 +180,7 @@ def create_app(
     api_key: str = "",
     webhook_config: dict | None = None,
     cors_origins: list[str] | None = None,
+    local_only: bool = False,
 ) -> FastAPI:
     """Create and configure the FastAPI application.
 
@@ -197,6 +198,10 @@ def create_app(
         Optional channel bridge for multi-platform messaging.
     config:
         Optional UltronConfig for other settings.
+    local_only:
+        Refuse requests whose Host is not this PC or whose Origin is a foreign
+        site (DNS rebinding, CSRF). ``ultron serve`` turns it on when no API
+        key is set.
     """
     original_engine = engine
     security_enabled = config is not None and getattr(
@@ -509,6 +514,13 @@ def create_app(
     from ultron.server.timezone_middleware import TimezoneMiddleware
 
     app.add_middleware(TimezoneMiddleware)
+
+    # No API key: the server only listens on this PC (check_bind_safety), so
+    # refuse foreign Hosts and Origins (DNS rebinding, CSRF from web pages).
+    if local_only:
+        from ultron.server.middleware import LocalOnlyMiddleware
+
+        app.add_middleware(LocalOnlyMiddleware, allowed_origins=_origins)
 
     # API key authentication middleware
     if api_key:

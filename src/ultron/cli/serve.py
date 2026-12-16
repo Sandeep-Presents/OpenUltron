@@ -804,6 +804,7 @@ def serve(
         api_key=api_key,
         webhook_config=webhook_config,
         cors_origins=cors_origins,
+        local_only=not api_key,
     )
 
     console.print(

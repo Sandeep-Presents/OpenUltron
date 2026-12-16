@@ -39,6 +39,18 @@ from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 _CLIENT_PAIR = "myid-123.apps.googleusercontent.com:GOCSPX-secret"
+
+
+def _state(client: TestClient, connector_id: str) -> str:
+    """The `state` /oauth/start hands to the provider, as the callback gets it back."""
+    from urllib.parse import parse_qs, urlsplit
+
+    resp = client.get(
+        f"/v1/connectors/{connector_id}/oauth/start", follow_redirects=False
+    )
+    return parse_qs(urlsplit(resp.headers["location"]).query)["state"][0]
+
+
 _CLIENT_ID = "myid-123.apps.googleusercontent.com"
 
 _ALL_GOOGLE_FILES = (
@@ -301,7 +313,10 @@ def test_oauth_callback_exchanges_and_connects(
         "expires_in": 3600,
     }
     with patch.object(oauth_mod, "_exchange_token", return_value=fake_tokens) as ex:
-        resp = client.get("/v1/connectors/gdrive/oauth/callback?code=authcode123")
+        resp = client.get(
+            "/v1/connectors/gdrive/oauth/callback?code=authcode123&state="
+            + _state(client, "gdrive")
+        )
 
     assert resp.status_code == 200, resp.text
     assert "Connected!" in resp.text
@@ -329,6 +344,52 @@ def test_oauth_callback_error_param_renders_failure(client: TestClient) -> None:
     assert "access_denied" in resp.text
 
 
+def test_oauth_callback_error_is_escaped(client: TestClient) -> None:
+    """A page linking here with markup in ?error= must not run script here."""
+    resp = client.get(
+        "/v1/connectors/gdrive/oauth/callback",
+        params={"error": "<script>fetch('/v1/sessions')</script>"},
+    )
+    assert resp.status_code == 400
+    assert "<script>fetch" not in resp.text
+    assert "&lt;script&gt;" in resp.text
+
+
+@pytest.mark.parametrize("state", ["", "forged"])
+def test_oauth_callback_refuses_a_code_without_our_state(
+    client: TestClient, hermetic_connectors: Path, state: str
+) -> None:
+    """Login CSRF: someone else's code, sent here without our state, is refused."""
+    import ultron.connectors.oauth as oauth_mod
+
+    client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
+    _state(client, "gdrive")  # a real flow is pending, but not with this state
+    with patch.object(oauth_mod, "_exchange_token") as ex:
+        resp = client.get(
+            f"/v1/connectors/gdrive/oauth/callback?code=attacker&state={state}"
+        )
+    assert resp.status_code == 400
+    ex.assert_not_called()
+
+
+def test_oauth_state_works_once_and_for_its_connector(
+    client: TestClient, hermetic_connectors: Path
+) -> None:
+    import ultron.connectors.oauth as oauth_mod
+
+    client.post("/v1/connectors/gdrive/connect", json={"code": _CLIENT_PAIR})
+    state = _state(client, "gdrive")
+    tokens = {"access_token": "ya29.X", "expires_in": 3600}
+    with patch.object(oauth_mod, "_exchange_token", return_value=tokens):
+        wrong = client.get(f"/v1/connectors/gmail/oauth/callback?code=c&state={state}")
+        state = _state(client, "gdrive")
+        first = client.get(f"/v1/connectors/gdrive/oauth/callback?code=c&state={state}")
+        again = client.get(f"/v1/connectors/gdrive/oauth/callback?code=c&state={state}")
+    assert wrong.status_code == 400
+    assert first.status_code == 200
+    assert again.status_code == 400
+
+
 def test_oauth_callback_exchange_failure_renders_error(
     client: TestClient,
 ) -> None:
@@ -339,8 +400,11 @@ def test_oauth_callback_exchange_failure_renders_error(
     def _boom(*_a: Any, **_k: Any) -> dict[str, Any]:
         raise RuntimeError("token endpoint 400")
 
+    state = _state(client, "gdrive")
     with patch.object(oauth_mod, "_exchange_token", side_effect=_boom):
-        resp = client.get("/v1/connectors/gdrive/oauth/callback?code=bad")
+        resp = client.get(
+            f"/v1/connectors/gdrive/oauth/callback?code=bad&state={state}"
+        )
 
     assert resp.status_code == 500
     assert "Token Exchange Failed" in resp.text
@@ -354,12 +418,15 @@ def test_oauth_callback_rejects_missing_access_token_without_false_success(
     import ultron.connectors.oauth as oauth_mod
 
     client.post("/v1/connectors/spotify/connect", json={"code": "id:secret"})
+    state = _state(client, "spotify")
     with patch.object(
         oauth_mod,
         "_exchange_token",
         return_value={"refresh_token": "refresh-only"},
     ):
-        resp = client.get("/v1/connectors/spotify/oauth/callback?code=bad-payload")
+        resp = client.get(
+            f"/v1/connectors/spotify/oauth/callback?code=bad-payload&state={state}"
+        )
 
     assert resp.status_code == 500
     assert "Token Exchange Failed" in resp.text
