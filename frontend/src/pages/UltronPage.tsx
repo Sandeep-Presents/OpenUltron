@@ -57,7 +57,7 @@ const KOKORO_VOICES = [
 type Settings = {
   accent: Accent;
   ears: 'browser' | 'whisper'; // browser = Edge/Chrome cloud recognition, live + fast
-  lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN';
+  lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN' | 'tr-TR';
   engine: 'ultron' | 'browser' | 'kokoro';
   browserVoice: string; // '' = best British voice available
   kokoroVoice: string;
@@ -141,6 +141,8 @@ function systemPrompt(s: Settings): string {
   const language =
     s.lang === 'hi-IN'
       ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'
+      : s.lang === 'tr-TR'
+      ? 'Reply in natural spoken Turkish (keep English tech words as they are).'
       : // Hindi in Latin letters ("haan sir") goes to the English voice and comes out mangled.
         'Reply in English. If the user speaks Hindi or Hinglish, reply in simple Hindi written in Devanagari script ' +
         '(keep English tech words in Latin letters). Never write Hindi words in Latin letters: the voice cannot say them.';
@@ -557,7 +559,7 @@ export function UltronPage() {
     }
     // After Ultron stops, a short answer like "send"/"cancel" is the user,
     // even though the draft read-back contains those words.
-    if (phaseRef.current === 'listening' && /^\s*(send|yes|yeah|ok|cancel|no|nope|haan|nahi|stop)\b/i.test(heard)) return false;
+    if (phaseRef.current === 'listening' && /^\s*(send|yes|yeah|ok|cancel|no|nope|haan|nahi|stop|evet|tamam|olur|aynen|onaylıyorum|hayır|iptal|dur|yok)(?![\p{L}\p{N}_])/iu.test(heard)) return false;
     const reply: string[] = spokenRef.current.toLowerCase().match(/[a-z0-9']+/g) ?? [];
     const all: string[] = heard.toLowerCase().match(/[a-z0-9']+/g) ?? [];
     // Ignore little words ("the", "to", "it") that match any reply.
@@ -774,11 +776,14 @@ export function UltronPage() {
         // Hindi needs a Hindi voice: an English one mangles it
         const hindi = /[\u0900-\u097f]/.test(text);
         // Android's WebView has no speechSynthesis: the phone's own voice instead.
+        // A Turkish reply read by an English voice is just as mangled.
+        const turkish = s.lang === 'tr-TR' && !hindi;
         if (onPhone()) return void speakNative(text, hindi ? 'hi-IN' : s.lang).catch(() => undefined).then(resolve);
         const u = new SpeechSynthesisUtterance(text);
-        const v = hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN') : pickBrowserVoice(s.browserVoice);
+        const wanted = hindi ? 'hi-IN' : turkish ? 'tr-TR' : '';
+        const v = wanted ? speechSynthesis.getVoices().find((x) => x.lang === wanted) : pickBrowserVoice(s.browserVoice);
         if (v) u.voice = v;
-        if (hindi) u.lang = 'hi-IN';
+        if (wanted) u.lang = wanted;
         u.rate = s.rate;
         u.onend = u.onerror = () => resolve();
         speechSynthesis.speak(u);
@@ -1828,6 +1833,7 @@ export function UltronPage() {
                 <option value="en-GB">English (UK)</option>
                 <option value="en-US">English (US)</option>
                 <option value="hi-IN">Hindi (Ultron replies in Hindi)</option>
+                <option value="tr-TR">Turkish (Ultron replies in Turkish)</option>
               </select>
             </label>
 
