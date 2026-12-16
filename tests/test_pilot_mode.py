@@ -170,3 +170,25 @@ def test_a_leading_open_runs_without_the_model(monkeypatch):
     calls, run_tool = _setup(monkeypatch, [])  # just "open X": no model at all
     assert list(p.run("t", "open Notepad", run_tool)) == ["ok"]
     assert calls == [("open_app", {"name": "Notepad"})]
+
+
+def test_no_command_is_never_reported_as_done(monkeypatch):
+    calls, run_tool = _setup(
+        monkeypatch,
+        [""],
+        {"open_app": "I couldn't find an app called Zork in the Start Menu."},
+    )
+    said = list(p.run("t", "open Zork and play", run_tool))
+    assert said == ["I couldn't find an app called Zork in the Start Menu."]
+
+
+def test_open_app_understands_edge_browser(monkeypatch):
+    from ultron.server import pc_control
+
+    asked = []
+    monkeypatch.setattr(pc_control, "_running", lambda app: asked.append(app))
+    monkeypatch.setattr(pc_control.os, "startfile", lambda target: None, raising=False)
+    out = pc_control.run(
+        "open_app", {"name": "the Edge browser"}, "open the edge browser"
+    )
+    assert asked == ["edge"] and out == "Opened the Edge browser."

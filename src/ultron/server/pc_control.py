@@ -290,7 +290,10 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     """Run a tool. Returns a result, or {"confirm": text, "action": ..., "args": ...}."""
     if name == "open_app":
         target = str(args.get("name", "")).strip()
-        key = target.lower()
+        # "the Edge browser", "Calculator app" -> "edge", "calculator"
+        key = re.sub(
+            r"^(the|my)\s+|\s+(browser|app|application|program)$", "", target.lower()
+        ).strip()
         # Already open? Bring it forward rather than start one more copy each time.
         if not re.search(r"\bnew\b|\banother\b", said, re.I) and (
             hwnd := _running(key)

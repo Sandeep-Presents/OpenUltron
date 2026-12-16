@@ -457,10 +457,14 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
             if stop.why:
                 yield finish(stop.why, "stopped")
                 return
-            if not acted:
+            if not acted:  # the model wrote no command: say so, never a bare "Done."
+                last = done_lines[-1].split(" -> ", 1)[-1] if done_lines else ""
+                failed = re.match(r"I couldn't|I can't|That isn't", last)
                 yield finish(
-                    "Done." if done_lines else "I couldn't work out what to do there.",
-                    "done",
+                    last
+                    if failed
+                    else "I couldn't work out what to do next, so I stopped.",
+                    "stopped",
                 )
                 return
         yield finish(
