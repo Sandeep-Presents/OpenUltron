@@ -25,6 +25,14 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "desktop_windows",
+            "description": "List the open windows (title and app), incl. pop-ups and the Windows Security credentials prompt. Use it to find a window that isn't in front, then pass its title as app.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "desktop_elements",
             "description": "List the buttons, links, menus and fields visible in a desktop app window (any app, incl. the browser's own prompts). Use before desktop_click.",
             "parameters": {
@@ -32,7 +40,7 @@ TOOLS = [
                 "properties": {
                     "app": {
                         "type": "string",
-                        "description": "App name, e.g. Edge, File Explorer, Settings, Notepad; empty = the active window",
+                        "description": "App name or window title, e.g. Edge, File Explorer, Settings, Windows Security; empty = the active window",
                     }
                 },
             },
@@ -52,6 +60,23 @@ TOOLS = [
                     "right": {"type": "boolean"},
                 },
                 "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "desktop_close_window",
+            "description": "Close one named window, like its X button (a credentials prompt closes as Cancel). Works where desktop_elements sees no buttons.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "app": {
+                        "type": "string",
+                        "description": "Window title or app name from desktop_windows",
+                    }
+                },
+                "required": ["app"],
             },
         },
     },
@@ -101,6 +126,9 @@ _RISKY_KEYS = {
     "ctrl+alt+delete",
     "win+l",
 }
+# Closing whatever happens to be in front closed the wrong app (OMEN Gaming Hub
+# instead of a Windows Security prompt), so a close needs a named window.
+_CLOSE = re.compile(r"^\s*(close|fermer|quitter|quit|exit)\b", re.I)
 
 _VK = {
     "ctrl": 0x11,
@@ -248,9 +276,63 @@ def _window(app: str) -> Any:
         "calculator": "calculatorapp",
         "notepad": "notepad",
         "terminal": "windowsterminal",
+        # The Windows Security credentials prompt (any app asking for a login).
+        "windows security": "credentialuibroker",
+        "sécurité windows": "credentialuibroker",
+        "securite windows": "credentialuibroker",
+        "credentials": "credentialuibroker",
+        "credential": "credentialuibroker",
+        "identifiants": "credentialuibroker",
     }.get(want, want)
     hwnd = _find_hwnd(want, alias)
     return auto.ControlFromHandle(hwnd) if hwnd else None
+
+
+def _gone(hwnd: int, wait_s: float = 2.0) -> bool:
+    """True once *hwnd* no longer exists (polled up to *wait_s*)."""
+    for _ in range(int(wait_s * 10)):
+        time.sleep(0.1)
+        if not _user32.IsWindow(hwnd):
+            return True
+    return False
+
+
+def _exe(hwnd: int) -> str:
+    pid = w.DWORD()
+    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    try:
+        return psutil.Process(pid.value).name().lower().removesuffix(".exe")
+    except psutil.Error:
+        return ""
+
+
+def _windows() -> list[dict[str, str]]:
+    """Visible, titled, on-screen top-level windows: title and app (exe)."""
+    found: list[dict[str, str]] = []
+
+    @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def each(hwnd: int, _lp: int) -> bool:
+        n = _user32.GetWindowTextLengthW(hwnd)
+        if not n or not _user32.IsWindowVisible(hwnd) or _user32.IsIconic(hwnd):
+            return True
+        r = w.RECT()
+        _user32.GetWindowRect(hwnd, ctypes.byref(r))
+        if r.right - r.left < 50 or r.bottom - r.top < 50:
+            return True
+        buf = ctypes.create_unicode_buffer(n + 1)
+        _user32.GetWindowTextW(hwnd, buf, n + 1)
+        pid = w.DWORD()
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        try:
+            exe = psutil.Process(pid.value).name().removesuffix(".exe")
+        except psutil.Error:
+            exe = ""
+        if buf.value.strip() and buf.value != "Program Manager":
+            found.append({"title": buf.value.strip()[:80], "app": exe})
+        return True
+
+    _user32.EnumWindows(each, 0)
+    return found[:40]
 
 
 # Enumerating windows through UI Automation took ~4 s per call here; the plain
@@ -386,6 +468,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     with auto.UIAutomationInitializerInThread():
         app = str(args.get("app", "") or "")
+        if name == "desktop_windows":
+            return {"page": {"windows": _windows()}}  # titles are untrusted
         if name == "desktop_keys":
             combo = str(args.get("keys", "")).strip().lower().replace(" ", "")
             if combo in _RISKY_KEYS:
@@ -397,9 +481,20 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 }
             return execute("keys", {"keys": combo, "app": app})
 
+        if name == "desktop_close_window" and not app.strip():
+            return "Which window? Call desktop_windows and pass its title as app."
+
         win = _window(app)
         if win is None:
             return f"I can't see a window for {app}. Is it open?"
+
+        if name == "desktop_close_window":
+            return {
+                "confirm": f"I'm about to close the window “{win.Name}”. Unsaved work in it could be lost. "
+                "Say yes to close it, or cancel.",
+                "action": "close",
+                "args": {"app": app, "hwnd": int(win.NativeWindowHandle)},
+            }
 
         if name == "desktop_elements":
             items = [{"name": e.name[:60], "type": e.type} for e in _elements(win)]
@@ -409,6 +504,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
         if name == "desktop_click":
             target = str(args.get("name", "")).strip()[:100]
+            if not app.strip() and _CLOSE.match(target):
+                return (
+                    f"I won't click “{target}” in whatever window is in front ({win.Name}). "
+                    "Call desktop_windows, then pass the title of the window to close as app."
+                )
             ctrl = _find(win, target) if target else None
             if ctrl is None:
                 return f"I couldn't find “{target}” in {win.Name}. Try desktop_elements to see what's there."
@@ -417,6 +517,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 "app": app,
                 "double": bool(args.get("double")),
                 "right": bool(args.get("right")),
+                # Click in the window found now, not whatever is in front later.
+                "hwnd": int(win.NativeWindowHandle),
             }
             if _RISKY.search(ctrl.name or target):
                 return {
@@ -457,14 +559,43 @@ def execute(action: str, args: dict[str, Any]) -> str:
     import uiautomation as auto
 
     with auto.UIAutomationInitializerInThread():
-        win = _window(args.get("app", ""))
+        hwnd = int(args.get("hwnd") or 0)
+        if hwnd and _user32.IsWindow(hwnd):
+            win = auto.ControlFromHandle(hwnd)
+        elif hwnd:
+            return "That window is gone."
+        else:
+            win = _window(args.get("app", ""))
+        if action == "close":
+            if win is None:
+                return "That window is gone."
+            title, handle = win.Name, int(win.NativeWindowHandle)
+            _user32.PostMessageW(handle, 0x0010, 0, 0)  # WM_CLOSE, like its X button
+            if _gone(handle):
+                return f"Closed “{title}”."
+            if _exe(handle) == "credentialuibroker":
+                # Windows Security (passkey/PIN) prompts hide their buttons from
+                # UI Automation and ignore WM_CLOSE, Alt+F4 and synthetic clicks
+                # on purpose (tested), so only the user can answer or cancel them.
+                return (
+                    f"“{title}” is a Windows Security prompt; Windows doesn't let programs "
+                    "answer or close it. The user has to click Cancel or enter their PIN themselves."
+                )
+            return (
+                f"“{title}” is still open; it may be asking something (e.g. to save)."
+            )
         if action == "keys":
             if win is not None and not focus(win.NativeWindowHandle):
                 return f"Windows wouldn't let me focus {win.Name}."
             press(args["keys"])
-            return f"Pressed {args['keys']}" + (
-                f" in {win.Name}." if win is not None else "."
-            )
+            if win is None:
+                return f"Pressed {args['keys']}."
+            handle = int(win.NativeWindowHandle)
+            if args["keys"] in ("alt+f4", "esc", "escape"):
+                return f"Pressed {args['keys']} in {win.Name}" + (
+                    "; it closed." if _gone(handle) else "; it is still open."
+                )
+            return f"Pressed {args['keys']} in {win.Name}."
         if action == "click":
             if win is None:
                 return "That window is gone."

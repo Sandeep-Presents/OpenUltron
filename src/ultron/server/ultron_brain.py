@@ -341,6 +341,10 @@ _GUARD_INTRO = (
 _GUARD_DESKTOP = (
     "For any desktop app or a browser's own pop-ups/prompts, use desktop_elements then desktop_click "
     "(real mouse), desktop_type and desktop_keys (real keyboard). "
+    "To act on a window that may not be in front (a pop-up, the Windows Security credentials prompt), "
+    "call desktop_windows first and pass that window's title as app; never close the window in front "
+    "unless it is the one the user named. To close a named window (e.g. dismiss a credentials prompt), "
+    "use desktop_close_window with its title. "
 )
 _GUARD_CORE_TOOLS = (
     "You also have memory (remember, recall, forget), reminders (set_reminder, list_reminders, cancel_reminder), "
