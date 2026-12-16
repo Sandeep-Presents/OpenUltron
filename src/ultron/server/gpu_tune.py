@@ -23,6 +23,9 @@ Safety:
   and restored on stop, on error, and when the server restarts mid-tune;
 - changes live in Afterburner's memory only: a reboot applies the user's own
   Afterburner startup profile again, so a crash during a test is not sticky;
+- background apps that fight Afterburner or steal frames (overlays, animated
+  wallpaper, sync) are closed for the tests and reopened after; Roblox,
+  Claude, Steam, Afterburner, Ultron and security software are never closed;
 - the result is kept only if a final benchmark passes; the user saves it in
   Afterburner (or asks Ultron to re-apply it after a reboot).
 """
@@ -47,6 +50,7 @@ logger = logging.getLogger(__name__)
 STATE_DIR = Path.home() / ".openjarvis"
 BACKUP = STATE_DIR / "gpu_tune_backup.json"
 RESULT = STATE_DIR / "gpu_tune_result.json"
+QUIETED = STATE_DIR / "gpu_tune_closed_apps.json"
 
 # -- MSI Afterburner shared memory ---------------------------------------------
 
@@ -397,6 +401,134 @@ def run_benchmark(
     }
 
 
+# -- background apps ---------------------------------------------------------------
+
+# Apps that fight Afterburner (GPU clocks, fans, power modes) or steal frames
+# from the benchmark (overlays, animated wallpaper, sync). Name -> reopen after.
+# Apps started on demand by Windows or their own service (overlays, -Embedding
+# COM servers) are not reopened: they come back by themselves.
+_QUIET: dict[str, bool] = {
+    "lively": True,
+    "lively.player.webview2": False,
+    "lively.watchdog": False,
+    "nvidia overlay": False,
+    "gamebar_widget": False,
+    "gamebar_connect": False,
+    "msi_gamebartool": False,
+    "omencommandcenterbackground": False,
+    "overlayhelper": False,
+    "gamebar": False,
+    "xboxpcappft": False,
+    "googledrivefs": True,
+    "onedrive": True,
+    "discord": True,
+    "voicemod": True,
+    "icue": True,
+    "spotify": True,
+}
+# Never closed, whatever the list says: the user's Roblox and Claude, Steam
+# (Cyberpunk's DRM), Afterburner/RTSS, Ultron itself and security software.
+_KEEP = re.compile(
+    r"roblox|claude|steam|afterburner|rtss|python|ollama|cyberpunk|bitdefender|bdagent",
+    re.I,
+)
+
+
+def quiet_background() -> list[dict[str, Any]]:
+    """Close the background apps in _QUIET; returns what was closed."""
+    import psutil
+
+    closed: list[dict[str, Any]] = []
+    procs = []
+    for p in psutil.process_iter(["name", "exe", "cmdline"]):
+        name = (p.info["name"] or "").lower().removesuffix(".exe")
+        if name not in _QUIET or _KEEP.search(name):
+            continue
+        try:
+            p.terminate()
+        except psutil.Error:  # elevated (MSI/OMEN services): leave it
+            continue
+        procs.append(p)
+        closed.append(
+            {
+                "name": name,
+                "exe": p.info["exe"] or "",
+                "cmdline": p.info["cmdline"] or [],
+                "reopen": _QUIET[name],
+            }
+        )
+    psutil.wait_procs(procs, timeout=5)
+    if closed:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        QUIETED.write_text(
+            json.dumps({"pid": os.getpid(), "apps": closed}), encoding="utf-8"
+        )
+        _log("fermé : " + ", ".join(sorted({c["name"] for c in closed})))
+    return closed
+
+
+def _package_app_id(exe: str) -> str | None:
+    """Start-menu app id (AUMID) of a Store app, from its WindowsApps folder."""
+    m = re.search(r"\\WindowsApps\\([^\\_]+)_[^\\]*__([^\\]+)\\", exe, re.I)
+    if not m:
+        return None
+    family = f"{m.group(1)}_{m.group(2)}"
+    out = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            f"(Get-StartApps | Where-Object AppID -like '{family}!*' | Select-Object -First 1).AppID",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout.strip()
+    return out or None
+
+
+def reopen_background(closed: list[dict[str, Any]] | None = None) -> list[str]:
+    """Start again the apps quiet_background closed (once each, if not back)."""
+    import psutil
+
+    if closed is None:
+        if not QUIETED.exists():
+            return []
+        closed = json.loads(QUIETED.read_text(encoding="utf-8")).get("apps", [])
+    running = {
+        (p.info["name"] or "").lower().removesuffix(".exe")
+        for p in psutil.process_iter(["name"])
+    }
+    reopened, seen = [], set()
+    for c in closed:
+        if not c.get("reopen") or c["name"] in running or c["name"] in seen:
+            continue
+        if any(
+            a.startswith("--type=") or a.startswith("--crash") for a in c["cmdline"]
+        ):
+            continue  # a helper of the main process, which starts it again
+        seen.add(c["name"])
+        try:
+            app_id = _package_app_id(c["exe"])
+            if app_id:
+                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
+            elif c["cmdline"] or c["exe"]:
+                subprocess.Popen(
+                    c["cmdline"] or [c["exe"]],
+                    close_fds=True,
+                    creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
+                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                )
+            else:
+                continue
+            reopened.append(c["name"])
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning("gpu_tune: could not reopen %s: %s", c["name"], exc)
+    QUIETED.unlink(missing_ok=True)
+    return reopened
+
+
 # -- automatic tuning ------------------------------------------------------------
 
 _STATE: dict[str, Any] = {"running": False}
@@ -474,6 +606,7 @@ def _tune(mode: str, max_core_gain: int, core_step: int, power_step: int) -> Non
     # The owner's process id: another process loading this module must not
     # "recover" (restore and delete) the backup of a run that is still going.
     BACKUP.write_text(json.dumps({**snap, "pid": os.getpid()}), encoding="utf-8")
+    _quiet()
     cur = read_settings()
     core, mem = cur["core_mhz"], cur["mem_mhz"]
     # More power headroom helps an overclock; an undervolt keeps the user's limit.
@@ -561,7 +694,22 @@ def _tune(mode: str, max_core_gain: int, core_step: int, power_step: int) -> Non
             else "GPU tuning failed; your previous settings are back."
         )
     finally:
+        _reopen()
         _STATE["running"] = False
+
+
+def _quiet() -> None:
+    try:
+        _STATE["closed_apps"] = sorted({c["name"] for c in quiet_background()})
+    except Exception:
+        logger.exception("gpu_tune: could not close background apps")
+
+
+def _reopen() -> None:
+    try:
+        _STATE["reopened_apps"] = reopen_background()
+    except Exception:
+        logger.exception("gpu_tune: could not reopen background apps")
 
 
 def _summary(result: dict[str, Any]) -> str:
@@ -641,7 +789,17 @@ def start_tuning(
 
 
 def status() -> dict[str, Any]:
-    keys = ("running", "mode", "started", "phase", "done", "error", "result")
+    keys = (
+        "running",
+        "mode",
+        "started",
+        "phase",
+        "done",
+        "error",
+        "result",
+        "closed_apps",
+        "reopened_apps",
+    )
     out = {k: _STATE[k] for k in keys if k in _STATE}
     out["runs"] = [
         {
@@ -675,7 +833,19 @@ def _alive(pid: int) -> bool:
 
 def _recover() -> None:
     """A tuning run cut short by a server restart: put the user's settings back."""
-    if not BACKUP.exists() or _STATE.get("running"):
+    if _STATE.get("running"):
+        return
+    if QUIETED.exists():  # and start again the apps it closed
+        try:
+            owner = int(json.loads(QUIETED.read_text(encoding="utf-8")).get("pid", 0))
+        except (OSError, ValueError, AttributeError):
+            owner = 0
+        if owner == os.getpid() or not _alive(owner):
+            try:
+                reopen_background()
+            except Exception as exc:
+                logger.warning("gpu_tune: could not reopen closed apps: %s", exc)
+    if not BACKUP.exists():
         return
     try:
         owner = int(json.loads(BACKUP.read_text(encoding="utf-8")).get("pid", 0))
@@ -775,14 +945,14 @@ TOOLS = [
 NAMES = {t["function"]["name"] for t in TOOLS}
 
 _CONFIRM_FR = {
-    "gpu_autotune": "Je lance le réglage automatique du GPU avec le benchmark de Cyberpunk, environ 30 à 60 minutes. Je continue ?",
+    "gpu_autotune": "Je lance le réglage automatique du GPU avec le benchmark de Cyberpunk, environ 30 à 60 minutes. Je ferme les programmes de fond (fond animé, overlays, synchro ; pas Roblox ni Claude) et je les rouvre après. Je continue ?",
     "gpu_set": "J'applique ces réglages à la carte graphique. Je continue ?",
-    "gpu_benchmark": "Je lance le benchmark de Cyberpunk, deux à quatre minutes. Je continue ?",
+    "gpu_benchmark": "Je lance le benchmark de Cyberpunk, deux à quatre minutes, en fermant les programmes de fond (pas Roblox ni Claude) le temps du test. Je continue ?",
 }
 _CONFIRM_EN = {
-    "gpu_autotune": "I'll auto-tune the GPU with Cyberpunk's benchmark, about 30 to 60 minutes. Go ahead?",
+    "gpu_autotune": "I'll auto-tune the GPU with Cyberpunk's benchmark, about 30 to 60 minutes. I'll close background apps (animated wallpaper, overlays, sync; not Roblox or Claude) and reopen them after. Go ahead?",
     "gpu_set": "I'll apply these settings to the graphics card. Go ahead?",
-    "gpu_benchmark": "I'll run Cyberpunk's benchmark, two to four minutes. Go ahead?",
+    "gpu_benchmark": "I'll run Cyberpunk's benchmark, two to four minutes, closing background apps (not Roblox or Claude) during the test. Go ahead?",
 }
 
 
@@ -834,7 +1004,13 @@ def execute(action: str, args: dict[str, Any]) -> str:
         if action == "gpu_benchmark":
             if _STATE.get("running"):
                 return "An auto-tune is running; wait for it to finish."
-            return json.dumps(run_benchmark())
+            _quiet()
+            try:
+                return json.dumps(
+                    {**run_benchmark(), "closed_apps": _STATE.get("closed_apps", [])}
+                )
+            finally:
+                _reopen()
         if action == "gpu_restore":
             if args.get("saved_result"):
                 if not RESULT.exists():

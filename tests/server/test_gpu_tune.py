@@ -73,6 +73,13 @@ def gpu(monkeypatch, tmp_path):
     monkeypatch.setattr(g, "read_settings", fake.read)
     monkeypatch.setattr(g, "apply", fake.apply)
     monkeypatch.setattr(g, "run_benchmark", fake.bench)
+    # Never close or start real apps from a test.
+    monkeypatch.setattr(g, "QUIETED", tmp_path / "closed_apps.json")
+    fake.calls = []
+    monkeypatch.setattr(g, "quiet_background", lambda: fake.calls.append("quiet") or [])
+    monkeypatch.setattr(
+        g, "reopen_background", lambda closed=None: fake.calls.append("reopen") or []
+    )
     said: list[str] = []
     monkeypatch.setattr(g, "_say", said.append)
     g._STATE.clear()
@@ -182,3 +189,113 @@ def test_recover_leaves_a_live_runs_backup_alone(gpu, monkeypatch):
     g._recover()
     assert not g.BACKUP.exists()  # owner gone: settings restored, backup removed
     assert gpu.s["core_mhz"] == 1
+
+
+# -- background apps ---------------------------------------------------------------
+
+
+def test_tune_closes_background_apps_then_reopens_them(gpu):
+    g._tune("undervolt", 210, 30, 5)
+    assert gpu.calls == ["quiet", "reopen"]
+
+
+def test_tune_reopens_apps_even_when_it_aborts(gpu, monkeypatch):
+    monkeypatch.setattr(
+        g, "run_benchmark", lambda stop=None: {"ok": False, "reason": "did_not_start"}
+    )
+    g._tune("both", 210, 30, 5)
+    assert gpu.calls == ["quiet", "reopen"]
+
+
+class _Proc:
+    def __init__(self, name, exe="", cmdline=None, denied=False):
+        self.info = {"name": name, "exe": exe, "cmdline": cmdline or [exe]}
+        self.denied = denied
+        self.terminated = False
+
+    def terminate(self):
+        import psutil
+
+        if self.denied:
+            raise psutil.AccessDenied()
+        self.terminated = True
+
+
+def test_quiet_background_spares_roblox_claude_and_elevated(monkeypatch, tmp_path):
+    import psutil
+
+    monkeypatch.setattr(g, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(g, "QUIETED", tmp_path / "closed_apps.json")
+    procs = [
+        _Proc("Lively.exe", r"C:\Program Files\WindowsApps\x\Lively.exe"),
+        _Proc("RobloxStudioBeta.exe", r"C:\Roblox\RobloxStudioBeta.exe"),
+        _Proc("claude.exe", r"C:\Claude\claude.exe"),
+        _Proc("steam.exe", r"C:\Steam\steam.exe"),
+        _Proc("OverlayHelper.exe", denied=True),  # elevated
+        _Proc("NVIDIA Overlay.exe", r"C:\NVIDIA\NVIDIA Overlay.exe"),
+    ]
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: iter(procs))
+    monkeypatch.setattr(psutil, "wait_procs", lambda ps, timeout=None: ([], []))
+    closed = g.quiet_background()
+    assert [c["name"] for c in closed] == ["lively", "nvidia overlay"]
+    assert [c["reopen"] for c in closed] == [True, False]
+    assert not any(p.terminated for p in procs[1:5])
+    saved = json.loads(g.QUIETED.read_text(encoding="utf-8"))
+    assert saved["apps"] == closed and saved["pid"] > 0
+
+
+def test_reopen_background_starts_each_app_once(monkeypatch, tmp_path):
+    import psutil
+
+    monkeypatch.setattr(g, "QUIETED", tmp_path / "closed_apps.json")
+    monkeypatch.setattr(
+        psutil, "process_iter", lambda attrs=None: iter([_Proc("OneDrive.exe")])
+    )
+    store = (
+        r"C:\Program Files\WindowsApps"
+        r"\12030rocksdanister.LivelyWallpaper_2026.1_x64__97hta\Build\Lively.exe"
+    )
+    monkeypatch.setattr(
+        g, "_package_app_id", lambda exe: "Lively!App" if "WindowsApps" in exe else None
+    )
+    started = []
+    monkeypatch.setattr(g.subprocess, "Popen", lambda cmd, **k: started.append(cmd))
+    drive = [r"C:\Drive\GoogleDriveFS.exe", "--startup_mode"]
+    closed = [
+        {"name": "lively", "exe": store, "cmdline": [store], "reopen": True},
+        {"name": "googledrivefs", "exe": drive[0], "cmdline": drive, "reopen": True},
+        {
+            "name": "googledrivefs",
+            "exe": drive[0],
+            "cmdline": [drive[0], "--crash_handler_token=x"],
+            "reopen": True,
+        },
+        {"name": "onedrive", "exe": "o.exe", "cmdline": ["o.exe"], "reopen": True},
+        {
+            "name": "nvidia overlay",
+            "exe": "n.exe",
+            "cmdline": ["n.exe"],
+            "reopen": False,
+        },
+    ]
+    assert g.reopen_background(closed) == ["lively", "googledrivefs"]
+    assert started == [["explorer.exe", "shell:AppsFolder\\Lively!App"], drive]
+
+
+def test_package_app_id_reads_the_family_from_the_folder(monkeypatch):
+    seen = []
+
+    def run(cmd, **k):
+        seen.append(cmd[-1])
+        return type(
+            "R", (), {"stdout": "12030rocksdanister.LivelyWallpaper_97hta!App\n"}
+        )()
+
+    monkeypatch.setattr(g.subprocess, "run", run)
+    exe = (
+        r"C:\Program Files\WindowsApps"
+        r"\12030rocksdanister.LivelyWallpaper_20262.7.1.0_x64__97hta\Build\Lively.exe"
+    )
+    assert g._package_app_id(exe) == "12030rocksdanister.LivelyWallpaper_97hta!App"
+    assert "'12030rocksdanister.LivelyWallpaper_97hta!*'" in seen[0]
+    assert g._package_app_id(r"C:\Program Files\Google\x.exe") is None
