@@ -961,6 +961,7 @@ class Widget:
                 log.exception("Orb rendering failed")
 
         threading.Thread(target=render, daemon=True, name="ultron-orb").start()
+        self._pill_init(tk, sw)
         self.menu = tk.Menu(self.win, tearoff=0)
         self.menu.add_command(label="Open Ultron", command=open_hud)
         self.menu.add_command(label="Hide this widget", command=app.toggle_widget)
@@ -972,6 +973,80 @@ class Widget:
         ):
             self.canvas.bind(ev, fn)
         self._frame()
+
+    def _pill_init(self, tk, sw: int) -> None:  # noqa: ANN001
+        """Pilot mode's pill: top centre of the screen, see-through to clicks."""
+        k = self.SIZE / 96
+        self.pill_w, self.pill_h = round(320 * k), round(40 * k)
+        self.pill = tk.Toplevel(self.root)
+        self.pill.overrideredirect(True)
+        self.pill.attributes("-topmost", True, "-transparentcolor", self.KEY)
+        self.pill.configure(bg=self.KEY)
+        c = self.pill_c = tk.Canvas(
+            self.pill,
+            width=self.pill_w,
+            height=self.pill_h,
+            bg=self.KEY,
+            highlightthickness=0,
+        )
+        c.pack()
+        w, h, r = self.pill_w, self.pill_h, self.pill_h // 2
+        for x0 in (0, w - 2 * r):  # rounded ends + body, dark with a red rim
+            c.create_oval(
+                x0, 0, x0 + 2 * r - 1, h - 1, fill="#140606", outline="#ff2a1f", width=2
+            )
+        c.create_rectangle(r, 1, w - r, h - 2, fill="#140606", outline="")
+        c.create_line(r, 1, w - r, 1, fill="#ff2a1f", width=2)
+        c.create_line(r, h - 2, w - r, h - 2, fill="#ff2a1f", width=2)
+        cx, cy, rr = r + 4, h // 2, round(h * 0.24)  # the reticle
+        self.pill_ring = c.create_oval(
+            cx - rr, cy - rr, cx + rr, cy + rr, outline="#ff2a1f", width=2
+        )
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            c.create_line(
+                cx + dx * rr * 0.4,
+                cy + dy * rr * 0.4,
+                cx + dx * rr * 1.5,
+                cy + dy * rr * 1.5,
+                fill="#ff2a1f",
+                width=2,
+            )
+        font = ("Segoe UI", max(9, round(11 * k)), "bold")
+        title = c.create_text(
+            cx + rr * 2 + 6, cy, text="PILOT", anchor="w", fill="#f0f0f0", font=font
+        )
+        self.pill_text = c.create_text(
+            c.bbox(title)[2] + round(8 * k),
+            cy,
+            anchor="w",
+            fill="#ffa08c",
+            font=("Segoe UI", max(9, round(10 * k))),
+        )
+        self.pill.geometry(f"{w}x{h}+{(sw - w) // 2}+{round(8 * k)}")
+        self.pill.withdraw()
+        self.pill_shown = False
+        self.pill.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(self.pill.winfo_id())
+        ex = ctypes.windll.user32.GetWindowLongW(hwnd, -20)  # GWL_EXSTYLE
+        ctypes.windll.user32.SetWindowLongW(
+            hwnd, -20, ex | 0x80000 | 0x20
+        )  # layered, click-through
+
+    def _pill_frame(self) -> None:
+        status = self.app.pilot
+        if bool(status) != self.pill_shown:
+            (self.pill.deiconify if status else self.pill.withdraw)()
+            self.pill_shown = bool(status)
+        if status:
+            self.pill.attributes("-topmost", True)
+            self.pill_c.itemconfigure(self.pill_text, text=status[:34])
+            busy = status not in ("ready", "done", "stopped")
+            pulse = (
+                (self.tick % 10) < 5 if busy else True
+            )  # the ring blinks while it works
+            self.pill_c.itemconfigure(
+                self.pill_ring, outline="#ff2a1f" if pulse else "#5a0d08"
+            )
 
     def _down(self, e):
         self.press = [e.x_root, e.y_root, self.win.winfo_x(), self.win.winfo_y(), False]
@@ -995,6 +1070,7 @@ class Widget:
         if self.app.done:
             self.root.destroy()
             return
+        self._pill_frame()
         state = self.app.state or "starting"
         visible = self.app.s.get("widget", True)
         if visible != self.shown:
@@ -1055,6 +1131,7 @@ class UltronApp:
         self.brain = Brain(self.mouth)
         self.ears = Ears(self)
         self.hud_listening = False
+        self.pilot = ""  # Pilot mode's status while it is on ("" = off)
         self.conversing = False
         self.state = ""
         self.icon = None
@@ -1088,6 +1165,9 @@ class UltronApp:
                 self.hud_listening = bool(d.get("hud_listening"))
                 vision = bool(d.get("vision_on"))
                 float_hud(vision and bool(d.get("vision_mini")))
+                self.pilot = (
+                    (d.get("pilot_status") or "ready") if d.get("pilot_on") else ""
+                )
                 if d.get("restart_at", 0) > self.started:  # "Ultron, restart yourself"
                     self._restart()
                 for ev in d.get("events", []):
@@ -1099,7 +1179,8 @@ class UltronApp:
                             self.icon.notify(ev["text"][:250], "Ultron")
             except Exception:
                 pass
-            time.sleep(1 if vision else 4)  # the float follows the HUD quickly
+            # the float and Pilot's pill follow quickly
+            time.sleep(1 if vision or self.pilot else 2)
 
     def _restart(self) -> None:
         """Finish speaking, stop the services this app started, and exit: the watchdog
@@ -1112,6 +1193,14 @@ class UltronApp:
         stop_services()
         stop_server()
         os._exit(3)  # nonzero: the watchdog restarts us
+
+    def _set_pilot(self, on: bool) -> None:
+        try:
+            r = httpx.post(f"{API}/v1/ultron/pilot", params={"on": on}, timeout=5)
+            self.pilot = ("ready" if r.json().get("on") else "") if r.is_success else ""
+            self.mouth.say(r.json().get("say", ""))
+        except Exception:
+            log.warning("Couldn't switch Pilot mode", exc_info=True)
 
     def _toggle(self, key: str):
         def fn(_icon, _item):
@@ -1165,6 +1254,11 @@ class UltronApp:
                 "Start with Windows",
                 lambda *_: set_autostart(not autostart_on()),
                 checked=lambda _i: autostart_on(),
+            ),
+            Item(
+                "Pilot mode (I drive the PC)",
+                lambda *_: self._set_pilot(not self.pilot),
+                checked=lambda _i: bool(self.pilot),
             ),
             pystray.Menu.SEPARATOR,
             Item(

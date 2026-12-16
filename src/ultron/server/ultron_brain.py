@@ -1006,7 +1006,31 @@ def _forget_voice() -> str:
     return "I haven't learned your voice yet, so there's nothing to forget."
 
 
+def _pilot(on: bool) -> str:
+    if on and not desktop_control_enabled():
+        return "Pilot mode needs desktop control, which is off or not on Windows here."
+    from ultron.server import pilot_mode
+
+    return pilot_mode.set_on(on)
+
+
 _INSTANT: list[tuple[re.Pattern[str], Any]] = [
+    (
+        re.compile(
+            r"(please )?(exit|close|stop|end|leave|turn off|switch off|quit) "
+            r"(the )?pilot( mode)?( please)?[.!]?",
+            re.I,
+        ),
+        lambda m: _pilot(False),
+    ),
+    (
+        re.compile(
+            r"(please )?((open|start|turn on|switch to|go to|enter) )?(the )?"
+            r"pilot mode( on)?( please)?[.!]?",
+            re.I,
+        ),
+        lambda m: _pilot(True),
+    ),
     (
         re.compile(
             r"(please )?(exit|close|stop|end|leave|turn off|switch off) "
@@ -1475,6 +1499,12 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         yield quick
         return
 
+    from ultron.server import pilot_mode
+
+    if pilot_mode.active() and desktop_control_enabled():
+        yield from pilot_mode.run(conv, last)
+        return
+
     from ultron.server import assistant_tools
 
     facts = assistant_tools.memory_facts()
@@ -1936,6 +1966,15 @@ def ultron_vision(request: Request, on: bool, mini: bool = False) -> dict[str, A
     return {"on": _VISION["on"], "mini": _VISION["mini"]}
 
 
+@ultron_router.post("/v1/ultron/pilot")
+def ultron_pilot(request: Request, on: bool) -> dict[str, Any]:
+    """The HUD's Pilot button and the tray menu turn Pilot mode on or off."""
+    _check(request)
+    from ultron.server import pilot_mode
+
+    return {"say": _pilot(on), "on": pilot_mode.STATE["on"]}
+
+
 @ultron_router.post("/v1/ultron/sentinel")
 def ultron_sentinel(request: Request, on: bool = True) -> dict[str, Any]:
     """Settings switch between the orb and the humanoid Sentinel look."""
@@ -2273,7 +2312,7 @@ def ultron_events(
     # A HUD tab that isn't listening leaves events for the desktop app to speak.
     take = client != "hud" or listening
     from ultron import owner_lock
-    from ultron.server import sentinel_mode
+    from ultron.server import pilot_mode, sentinel_mode
 
     return {
         "events": assistant_tools.pop_events() if take else [],
@@ -2284,6 +2323,8 @@ def ultron_events(
         "vision_at": _VISION["at"],
         "vision_on": _VISION["on"],
         "vision_mini": _VISION["mini"],
+        "pilot_on": pilot_mode.active(),
+        "pilot_status": pilot_mode.STATE["status"],
         "owner_lock": owner_lock.locked(),
     }
 
