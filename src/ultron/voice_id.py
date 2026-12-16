@@ -83,7 +83,9 @@ def ensure_model() -> bool:
         if MODEL.exists():
             if hashlib.sha256(MODEL.read_bytes()).hexdigest() == SHA256:
                 return True
-            log.warning("Cached voice model didn't match its checksum; downloading again")
+            log.warning(
+                "Cached voice model didn't match its checksum; downloading again"
+            )
             MODEL.unlink()
 
         DIR.mkdir(parents=True, exist_ok=True)
