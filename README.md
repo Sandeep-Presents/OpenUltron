@@ -342,6 +342,16 @@ Ultron is free and always will be. If it saves you time, a ⭐ on GitHub helps o
 
 > **Send only USDT or ETH on the Ethereum network (ERC-20) to the crypto address.** Tokens sent on another network (Tron/TRC-20, BNB Chain/BEP-20, and so on) can't be recovered.
 
+### Early access for supporters
+
+Every new feature reaches supporters first, then turns free for everyone about six weeks later, by itself. Nothing that works today will ever be locked.
+
+1. Support Ultron any way above (or with GitHub Sponsors, coming soon).
+2. Email **ultron.supporters@gmail.com** with the name you'd like on your key and how you supported (the UPI note or the transaction ID).
+3. Paste the key you get back into **Settings → Supporter**.
+
+A one-time chai of $9 / ₹499 or more gets a lifetime key. The key is checked offline: no account, no tracking.
+
 ### Hall of fame
 
 The people who keep Ultron going. Supported it? Put your name (or handle) in the UPI note, or say hi in [Discussions](https://github.com/codeWithNitish01/OpenUltron/discussions), and you'll be listed here. Nothing is listed without your OK.

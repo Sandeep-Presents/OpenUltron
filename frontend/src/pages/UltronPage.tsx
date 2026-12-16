@@ -7,6 +7,8 @@ import { checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, 
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isBargeIn, isPastEcho, tooShortToJudge } from '../lib/echo';
 import { monthStats } from '../lib/supportStats';
+import { useSupporter } from '../lib/early';
+import { checkKey, saveKey } from '../lib/license';
 import { NeuralOrb } from '../lib/neuralOrb';
 import { UltronTour, VOICE } from '../components/UltronTour';
 import { IN_APP, VisionMode, visionFrame } from '../components/VisionMode';
@@ -310,6 +312,17 @@ export function UltronPage() {
   const [link, setLinkState] = useState<'pc' | 'synced' | 'standalone'>(onPhone() ? 'standalone' : 'pc');
   const [phoneLink, setPhoneLink] = useState<PhoneLink>(loadLink);
   const [pairing, setPairing] = useState<{ key: string; address: string | null } | null>(null);
+  // Sponsorware: a supporter key opens new features a few weeks before everyone gets them.
+  const [supporter, setSupporter] = useSupporter();
+  const [supKey, setSupKey] = useState('');
+  const [supError, setSupError] = useState('');
+  const addKey = async () => {
+    const lic = await checkKey(supKey);
+    if (!lic) return setSupError('That key is not valid, or it has run out.');
+    saveKey(supKey);
+    setSupporter(lic);
+    setSupKey('');
+  };
   const relink = useCallback(async () => {
     const ok = await checkLink();
     if (onPhone()) setLinkState(ok ? 'synced' : 'standalone');
@@ -1954,6 +1967,34 @@ export function UltronPage() {
                   >
                     Unpair all phones
                   </button>
+                </>
+              )}
+            </fieldset>
+            <fieldset>
+              <legend>Supporter</legend>
+              {supporter ? (
+                <p className="jv-hint">
+                  ♥ Thank you, {supporter.who}. New features reach you first
+                  {supporter.exp < '2090' ? `, until ${supporter.exp}` : ''}.
+                </p>
+              ) : (
+                <>
+                  <label>
+                    Supporter key
+                    <input
+                      value={supKey}
+                      onChange={(e) => (setSupKey(e.target.value), setSupError(''))}
+                      placeholder="PRO1...."
+                      spellCheck={false}
+                    />
+                  </label>
+                  <button className="jv-reset" disabled={!supKey.trim()} onClick={() => void addKey()}>
+                    Add key
+                  </button>
+                  <p className="jv-hint">
+                    {supError ||
+                      'Supporters get new features about six weeks before everyone else. Everything else stays free.'}
+                  </p>
                 </>
               )}
             </fieldset>
