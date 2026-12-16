@@ -325,7 +325,7 @@ select = ["E", "F", "I", "W"]
 # prompt strings, regexes and colour tables.
 "src/ultron/ultron_desktop.py" = ["E501"]
 "src/ultron/ultron_voice.py" = ["E501"]
-"src/ultron/server/{ultron_brain,assistant_tools,bugbounty,pc_control,browser_control,desktop_control,ultron_safety,app_tracker,system_tools}.py" = ["E501"]
+"src/ultron/server/{ultron_brain,assistant_tools,bugbounty,pc_control,browser_control,desktop_control,ultron_safety,app_tracker,system_tools,gpu_tune}.py" = ["E501"]
 "src/ultron/agents/ultron.py" = ["E501"]
 "src/ultron/channels/telegram.py" = ["E501"]
 "src/ultron/engine/openai_compat_engines.py" = ["E501"]

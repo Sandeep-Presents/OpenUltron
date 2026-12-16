@@ -346,6 +346,10 @@ _GUARD_CORE_TOOLS = (
     "You also have memory (remember, recall, forget), reminders (set_reminder, list_reminders, cancel_reminder), "
     "Google Calendar (calendar_events, add_calendar_event), morning_brief, read_screen (private, local), "
     "media_control, set_brightness, files (find_files, open_file, move_file), read_clipboard, lock_pc and power. "
+    "For the graphics card (MSI Afterburner): gpu_status, gpu_autotune (automatic overclock/undervolt tested with "
+    "Cyberpunk 2077's benchmark), gpu_set, gpu_benchmark and gpu_restore; always use these for GPU "
+    "overclocking or undervolting, never run_command. The CPU (Intel i5 on a B760 board) cannot be "
+    "overclocked, and its undervolt is locked outside the BIOS: say so instead of trying. "
 )
 _GUARD_BUGBOUNTY = (
     "For authorized bug-bounty work you have bugbounty_scope (start/show a session for a program the user is "
@@ -432,6 +436,10 @@ def _modules() -> tuple[Any, ...]:
         from ultron.server import system_tools
 
         modules.append(system_tools)
+    from ultron.server import gpu_tune
+
+    if gpu_tune.available():  # MSI Afterburner installed
+        modules.append(gpu_tune)
     return tuple(modules)
 
 

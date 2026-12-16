@@ -1,0 +1,184 @@
+"""gpu_tune's automatic tuning loop with a simulated GPU and benchmark.
+
+No MSI Afterburner and no game are needed.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from ultron.server import gpu_tune as g
+
+
+class FakeGpu:
+    """Afterburner stand-in: settings in a dict; the benchmark depends on them."""
+
+    def __init__(self, crash_core: int = 10_000, crash_power_below: int = 0):
+        self.s = {"core_mhz": 100, "mem_mhz": 2000, "power_limit": 100}
+        self.crash_core = crash_core
+        self.crash_power_below = crash_power_below
+        self.runs: list[dict[str, int]] = []
+
+    def read(self) -> dict[str, Any]:
+        return {
+            "gpu": "VEN_10DE&DEV_TEST",
+            "flags": 0x20000,
+            "power_limit": self.s["power_limit"],
+            "power_range": [70, 110],
+            "power_default": 100,
+            "core_mhz": self.s["core_mhz"],
+            "core_range": [-500, 1000],
+            "mem_mhz": self.s["mem_mhz"],
+            "mem_range": [-500, 3000],
+            "curve": [[900_000, 2_400_000, self.s["core_mhz"] * 1000]],
+        }
+
+    def apply(self, core=None, mem=None, power=None, offsets=None) -> dict[str, Any]:
+        for key, val in (("core_mhz", core), ("mem_mhz", mem), ("power_limit", power)):
+            if val is not None:
+                self.s[key] = int(val)
+        return self.read()
+
+    def bench(self, stop=None) -> dict[str, Any]:
+        s = dict(self.s)
+        self.runs.append(s)
+        if (
+            s["core_mhz"] >= self.crash_core
+            or s["power_limit"] < self.crash_power_below
+        ):
+            return {"ok": False, "reason": "crashed", "avg_fps": None}
+        # Frames grow with the core clock (memory helps a little)
+        # and fall under a 90% power limit.
+        fps = 100 + s["core_mhz"] * 0.05 + s["mem_mhz"] * 0.001
+        if s["power_limit"] < 90:
+            fps *= 1 - (90 - s["power_limit"]) * 0.004
+        return {
+            "ok": True,
+            "reason": "done",
+            "avg_fps": round(fps, 2),
+            "avg_power_w": s["power_limit"] * 2.0,
+            "max_temp_c": 60,
+        }
+
+
+@pytest.fixture
+def gpu(monkeypatch, tmp_path):
+    fake = FakeGpu()
+    monkeypatch.setattr(g, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(g, "BACKUP", tmp_path / "backup.json")
+    monkeypatch.setattr(g, "RESULT", tmp_path / "result.json")
+    monkeypatch.setattr(g, "read_settings", fake.read)
+    monkeypatch.setattr(g, "apply", fake.apply)
+    monkeypatch.setattr(g, "run_benchmark", fake.bench)
+    said: list[str] = []
+    monkeypatch.setattr(g, "_say", said.append)
+    g._STATE.clear()
+    g._STATE.update(running=True, log=[], runs=[])
+    g._STOP.clear()
+    fake.said = said
+    return fake
+
+
+def test_overclock_climbs_until_a_crash_then_keeps_a_margin(gpu):
+    gpu.crash_core = 250  # +250 MHz crashes; +220 passes
+    g._tune("overclock", max_core_gain=300, core_step=30, power_step=5)
+    result = json.loads(g.RESULT.read_text(encoding="utf-8"))
+    assert result["settings"]["core_offset_mhz"] == 205  # 220 stable, 15 MHz margin
+    assert (
+        result["settings"]["memory_offset_mhz"] == 3000
+    )  # climbed to the slider's max
+    assert (
+        result["settings"]["power_limit_pct"] == 110
+    )  # overclock uses the full power headroom
+    assert gpu.s["core_mhz"] == 205
+    assert not g.BACKUP.exists()  # tuned settings kept: the backup is no longer needed
+    assert "terminé" in gpu.said[-1] or "done" in gpu.said[-1]
+
+
+def test_undervolt_lowers_power_while_frames_stay_within_3_percent(gpu):
+    g._tune("undervolt", max_core_gain=0, core_step=30, power_step=5)
+    result = json.loads(g.RESULT.read_text(encoding="utf-8"))
+    # 100% -> fps drops 0.4% per point under 90%: 85% loses 2%, 80% loses 4% (> 3%).
+    assert result["settings"]["power_limit_pct"] == 85
+    assert (
+        result["settings"]["core_offset_mhz"] == 100
+    )  # clocks untouched in undervolt mode
+    assert result["after"]["avg_power_w"] < result["before"]["avg_power_w"]
+
+
+def test_undervolt_stops_before_a_crashing_power_limit(gpu):
+    gpu.crash_power_below = 95
+    g._tune("undervolt", max_core_gain=0, core_step=30, power_step=5)
+    result = json.loads(g.RESULT.read_text(encoding="utf-8"))
+    assert result["settings"]["power_limit_pct"] == 95
+
+
+def test_final_check_failure_restores_the_previous_settings(gpu, monkeypatch):
+    calls = {"n": 0}
+    real = gpu.bench
+
+    def flaky(stop=None):
+        calls["n"] += 1
+        r = real(stop)
+        # Start (+100) and the +130 step pass;
+        # every later run at +130 resets the driver.
+        return (
+            {"ok": False, "reason": "driver_reset", "avg_fps": None}
+            if gpu.s["core_mhz"] == 130 and calls["n"] > 2
+            else r
+        )
+
+    monkeypatch.setattr(g, "run_benchmark", flaky)
+    g._tune("overclock", max_core_gain=30, core_step=30, power_step=5)
+    assert g._STATE["error"] == "final_unstable"
+    assert gpu.s == {
+        "core_mhz": 100,
+        "mem_mhz": 2000,
+        "power_limit": 100,
+    }  # back to before
+    assert not g.RESULT.exists()
+
+
+def test_missing_game_aborts_and_restores(gpu, monkeypatch):
+    monkeypatch.setattr(
+        g, "run_benchmark", lambda stop=None: {"ok": False, "reason": "not_installed"}
+    )
+    g._tune("both", max_core_gain=90, core_step=30, power_step=5)
+    assert g._STATE["error"] == "not_installed"
+    assert gpu.s == {"core_mhz": 100, "mem_mhz": 2000, "power_limit": 100}
+    assert "pas installé" in gpu.said[-1] or "not installed" in gpu.said[-1]
+
+
+def test_risky_tools_wait_for_a_yes_and_status_is_free(monkeypatch):
+    monkeypatch.setattr(
+        g, "_status_data", lambda: {"untrusted": "MSI Afterburner", "data": {}}
+    )
+    assert "confirm" in g.run("gpu_autotune", {"mode": "both"}, "")
+    assert "confirm" in g.run("gpu_set", {"core_offset_mhz": 50}, "")
+    assert "confirm" in g.run("gpu_benchmark", {}, "")
+    assert g.run("gpu_status", {}, "")["untrusted"] == "MSI Afterburner"
+
+
+def test_recover_leaves_a_live_runs_backup_alone(gpu, monkeypatch):
+    g._STATE["running"] = False
+    g.BACKUP.write_text(
+        json.dumps(
+            {
+                "core_mhz": 1,
+                "mem_mhz": 1,
+                "power_limit": 100,
+                "offsets": [],
+                "pid": 4242,
+            }
+        )
+    )
+    monkeypatch.setattr(g, "_alive", lambda pid: pid == 4242)
+    g._recover()
+    assert g.BACKUP.exists()  # the owner is still tuning
+    monkeypatch.setattr(g, "_alive", lambda pid: False)
+    g._recover()
+    assert not g.BACKUP.exists()  # owner gone: settings restored, backup removed
+    assert gpu.s["core_mhz"] == 1
