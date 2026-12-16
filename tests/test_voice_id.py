@@ -130,9 +130,7 @@ def test_cached_model_is_replaced_when_checksum_is_invalid(tmp_path, monkeypatch
         {"content": payload, "raise_for_status": lambda self: None},
     )()
     calls = []
-    monkeypatch.setattr(
-        "httpx.get", lambda *a, **k: calls.append((a, k)) or response
-    )
+    monkeypatch.setattr("httpx.get", lambda *a, **k: calls.append((a, k)) or response)
 
     assert voice_id.ensure_model()
     assert voice_id.MODEL.read_bytes() == payload
