@@ -343,6 +343,14 @@ def type_text(text: str, newline: str = "enter") -> None:
 # -- UI Automation -----------------------------------------------------------------
 
 
+def _edge_or_stand_in() -> str:
+    """The prompts and instant commands say "Edge"; a PC without it uses Brave."""
+    from ultron.server.browser_control import _browser_binary
+
+    exe = _browser_binary().get("executable_path", "")
+    return "brave" if "brave" in exe.lower() else "edge"
+
+
 def _window(app: str) -> Any:
     """Top-level window for *app* (process or title match), or the active one."""
     import uiautomation as auto
@@ -350,6 +358,8 @@ def _window(app: str) -> Any:
     want = (app or "").lower().strip().removesuffix(".exe")
     if not want or want in {"active", "current", "this"}:
         return auto.ControlFromHandle(_front())
+    if want in {"edge", "microsoft edge"}:
+        want = _edge_or_stand_in()
     hwnd = _find_hwnd(want, _APPS.get(want, want))
     return auto.ControlFromHandle(hwnd) if hwnd else None
 
