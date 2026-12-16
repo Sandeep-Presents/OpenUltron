@@ -573,13 +573,16 @@ def execute(action: str, args: dict[str, Any]) -> str:
             _user32.PostMessageW(handle, 0x0010, 0, 0)  # WM_CLOSE, like its X button
             if _gone(handle):
                 return f"Closed “{title}”."
+            # Windows Security (passkey/PIN) prompts hide their buttons from UI
+            # Automation and ignore WM_CLOSE, Alt+F4 and synthetic clicks, but
+            # the system-menu Close (WM_SYSCOMMAND SC_CLOSE) cancels them (tested).
+            _user32.PostMessageW(handle, 0x0112, 0xF060, 0)
+            if _gone(handle):
+                return f"Closed “{title}”."
             if _exe(handle) == "credentialuibroker":
-                # Windows Security (passkey/PIN) prompts hide their buttons from
-                # UI Automation and ignore WM_CLOSE, Alt+F4 and synthetic clicks
-                # on purpose (tested), so only the user can answer or cancel them.
                 return (
-                    f"“{title}” is a Windows Security prompt; Windows doesn't let programs "
-                    "answer or close it. The user has to click Cancel or enter their PIN themselves."
+                    f"“{title}” is a Windows Security prompt and it stayed open. "
+                    "The user has to click Cancel or enter their PIN themselves."
                 )
             return (
                 f"“{title}” is still open; it may be asking something (e.g. to save)."

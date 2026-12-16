@@ -121,20 +121,43 @@ def test_close_window_posts_wm_close_to_that_window(dc, monkeypatch):
     assert posted == [(222, 0x0010)] and out == "Closed “Sécurité Windows”."
 
 
-def test_windows_security_prompt_is_left_to_the_user(dc, monkeypatch):
+def test_windows_security_prompt_closes_with_sc_close(dc, monkeypatch):
+    import uiautomation as auto
+
+    open_windows = {222}
+    posted = []
+
+    def post(h, msg, wp, lp):
+        posted.append((msg, wp))
+        if (msg, wp) == (0x0112, 0xF060):  # only the system-menu Close works
+            open_windows.discard(h)
+
+    monkeypatch.setattr(
+        dc,
+        "_user32",
+        SimpleNamespace(IsWindow=lambda h: h in open_windows, PostMessageW=post),
+    )
+    monkeypatch.setattr(dc, "time", SimpleNamespace(sleep=lambda s: None))
+    monkeypatch.setattr(dc, "click_at", lambda *a, **k: pytest.fail("no clicks"))
+    monkeypatch.setattr(dc, "type_text", lambda *a: pytest.fail("never type a PIN"))
+    monkeypatch.setattr(
+        auto, "ControlFromHandle", lambda h: _fake_win("Sécurité Windows", h)
+    )
+    out = dc.execute("close", {"app": "Sécurité Windows", "hwnd": 222})
+    assert posted == [(0x0010, 0), (0x0112, 0xF060)]
+    assert out == "Closed “Sécurité Windows”."
+
+
+def test_windows_security_prompt_that_stays_is_left_to_the_user(dc, monkeypatch):
     import uiautomation as auto
 
     monkeypatch.setattr(
         dc,
         "_user32",
-        SimpleNamespace(
-            IsWindow=lambda h: True,
-            PostMessageW=lambda *a: 1,  # ignored, like the real prompt
-        ),
+        SimpleNamespace(IsWindow=lambda h: True, PostMessageW=lambda *a: 1),
     )
     monkeypatch.setattr(dc, "_gone", lambda h, wait_s=2.0: False)
     monkeypatch.setattr(dc, "_exe", lambda h: "credentialuibroker")
-    monkeypatch.setattr(dc, "click_at", lambda *a, **k: pytest.fail("no clicks"))
     monkeypatch.setattr(dc, "type_text", lambda *a: pytest.fail("never type a PIN"))
     monkeypatch.setattr(
         auto, "ControlFromHandle", lambda h: _fake_win("Sécurité Windows", h)
