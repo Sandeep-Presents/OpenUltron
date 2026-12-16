@@ -222,7 +222,7 @@ GLIDE = (
 )
 
 
-def _glide(x: int, y: int, ms: int = 350) -> None:
+def _glide(x: int, y: int, ms: int = 250) -> None:
     """Move the real pointer to (x, y) along a short arc, easing in and out."""
     pt = (ctypes.c_long * 2)()
     _user32.GetCursorPos(pt)
@@ -289,21 +289,51 @@ def _window(app: str) -> Any:
     want = (app or "").lower().strip().removesuffix(".exe")
     if not want or want in {"active", "current", "this"}:
         return auto.ControlFromHandle(_user32.GetForegroundWindow())
-    alias = {
-        "edge": "msedge",
-        "microsoft edge": "msedge",
-        "chrome": "chrome",
-        "file explorer": "explorer",
-        "explorer": "explorer",
-        "settings": "systemsettings",
-        "vs code": "code",
-        "vscode": "code",
-        "calculator": "calculatorapp",
-        "notepad": "notepad",
-        "terminal": "windowsterminal",
-    }.get(want, want)
-    hwnd = _find_hwnd(want, alias)
+    hwnd = _find_hwnd(want, _APPS.get(want, want))
     return auto.ControlFromHandle(hwnd) if hwnd else None
+
+
+def app_window(app: str) -> int | None:
+    """The app's own window if it is already open (never a browser tab that only
+    mentions it), so "open Calculator" can reuse it instead of starting another."""
+    want = app.lower().strip().removesuffix(".exe")
+    return _find_hwnd(want, _APPS.get(want, want), min_rank=2) if want else None
+
+
+_BROWSERS = {"msedge", "chrome", "firefox", "brave", "opera", "vivaldi"}
+
+
+def switch_to_tab(site: str) -> bool:
+    """Bring forward a browser tab already showing *site* ("github.com" -> a tab named
+    "... GitHub"); False if none. ponytail: matches the tab title, not its URL."""
+    name = site.lower().removeprefix("www.").split(".")[0]
+    if len(name) < 3:
+        return False
+    import uiautomation as auto
+
+    for hwnd in _windows(_BROWSERS):
+        win = auto.ControlFromHandle(hwnd)
+        for e in _snapshot(win, fresh=True):
+            if e.type == "TabItem" and name in e.name.lower():
+                focus(hwnd)
+                click_at(e.x, e.y)
+                return True
+    return False
+
+
+_APPS = {
+    "edge": "msedge",
+    "microsoft edge": "msedge",
+    "chrome": "chrome",
+    "file explorer": "explorer",
+    "explorer": "explorer",
+    "settings": "systemsettings",
+    "vs code": "code",
+    "vscode": "code",
+    "calculator": "calculatorapp",
+    "notepad": "notepad",
+    "terminal": "windowsterminal",
+}
 
 
 # Enumerating windows through UI Automation took ~4 s per call here; the plain
@@ -320,8 +350,33 @@ def _automated(pid: int) -> bool:
         return False
 
 
-def _find_hwnd(want: str, alias: str) -> int | None:
-    cached = _HWNDS.get(want)
+def _windows(exes: set[str]) -> list[int]:
+    """The user's visible, not minimised windows of these programs (not Ultron's own)."""
+    out: list[int] = []
+
+    @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def each(hwnd: int, _lp: int) -> bool:
+        if (
+            _user32.IsWindowVisible(hwnd)
+            and not _user32.IsIconic(hwnd)
+            and _user32.GetWindowTextLengthW(hwnd)
+        ):
+            pid = w.DWORD()
+            _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            try:
+                exe = psutil.Process(pid.value).name().lower().removesuffix(".exe")
+            except psutil.Error:
+                return True
+            if exe in exes and not _automated(pid.value):
+                out.append(hwnd)
+        return True
+
+    _user32.EnumWindows(each, 0)
+    return out
+
+
+def _find_hwnd(want: str, alias: str, min_rank: int = 1) -> int | None:
+    cached = _HWNDS.get(want) if min_rank == 1 else None
     if cached and _user32.IsWindow(cached) and _user32.IsWindowVisible(cached):
         return cached
     fg = _user32.GetForegroundWindow()
@@ -350,18 +405,24 @@ def _find_hwnd(want: str, alias: str) -> int | None:
         # UWP apps (Calculator, Settings) live in an ApplicationFrameHost window
         # titled with the app's name, so the title match covers them.
         # The app itself beats a window that only mentions it in its title (a browser
-        # tab "calculator - Search" is not Calculator); the one in front breaks ties.
+        # tab "calculator - Search" is not Calculator), and its main window beats its
+        # helpers (Calculator's process also owns a "PopupHost" window). The one in
+        # front breaks ties. 4: the process and the title, 3: the exact title,
+        # 2: the process only, 1: only the title mentions it.
         title = buf.value.lower()
+        exe_hit = exe == alias or bool(alias and alias in exe)
         rank = (
-            3
-            if exe == alias or (alias and alias in exe)
-            else 2
+            4
+            if exe_hit and want in title
+            else 3
             if title == want
+            else 2
+            if exe_hit
             else 1
             if want in title
             else 0
         )
-        if rank and (
+        if rank >= min_rank and (
             not best or rank > best[0][0] or (rank == best[0][0] and hwnd == fg)
         ):
             best[:] = [(rank, hwnd)]
@@ -369,7 +430,8 @@ def _find_hwnd(want: str, alias: str) -> int | None:
 
     _user32.EnumWindows(each, 0)
     if best:
-        _HWNDS[want] = best[0][1]
+        if min_rank == 1:
+            _HWNDS[want] = best[0][1]
         return best[0][1]
     return None
 
@@ -793,7 +855,9 @@ def execute(action: str, args: dict[str, Any]) -> str:
                 ctrl = _find(win, args["name"])
             if ctrl is None:
                 return f"“{args['name']}” is no longer there."
-            before = [e.name for e in _snapshot(win)]
+            # Pilot mode (GLIDE) reads the screen again itself: no checking here,
+            # which took ~0.8 s a click.
+            before = [] if GLIDE else [e.name for e in _snapshot(win)]
             dialogs = _dialogs(win)
             focus(win.NativeWindowHandle)
             click_at(
@@ -804,9 +868,9 @@ def execute(action: str, args: dict[str, Any]) -> str:
             )
             # Say whether it worked, so the brain doesn't report "done" on a click
             # that did nothing. Look a few times: GitHub swaps pages after ~1-2 s.
-            # ponytail: a page slower than 2.5 s reads as unchanged. Pilot mode (GLIDE)
-            # looks at the screen again itself, so it doesn't wait here.
-            for _ in range(1 if GLIDE else 5):
+            # ponytail: a page slower than 2.5 s reads as unchanged.
+            changed = False
+            for _ in range(0 if GLIDE else 5):
                 time.sleep(0.5)
                 changed = [e.name for e in _snapshot(win, fresh=True)] != before
                 if changed:
@@ -817,6 +881,8 @@ def execute(action: str, args: dict[str, Any]) -> str:
                     f"Clicked “{ctrl.name}”; a window “{sorted(new)[0]}” opened over the page. If "
                     "the user didn't ask for that, close it with desktop_keys esc."
                 )
+            if GLIDE:
+                return f"Clicked “{ctrl.name}” in {win.Name}."
             return f"Clicked “{ctrl.name}” in {win.Name}" + (
                 "; the page changed. If that was all the user asked, stop and say so."
                 if changed

@@ -23,7 +23,15 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-STATE: dict[str, Any] = {"on": False, "at": 0.0, "status": ""}
+# step: actions done this run; since/took: when it started and how long it took
+STATE: dict[str, Any] = {
+    "on": False,
+    "at": 0.0,
+    "status": "",
+    "step": 0,
+    "since": 0.0,
+    "took": 0.0,
+}
 ROUNDS = 8  # screens looked at per request
 MOVED_PX = 40  # the user moving the mouse this far stops the run
 # Through OmniRoute. The default fast model is too weak to drive (it stacked extra
@@ -60,6 +68,7 @@ press escape
 type "2+3="
 Next screen text "Display is 5". Your reply:
 done "2 plus 3 is 5."
+Never close, delete or change anything the request didn't ask for.
 Never type passwords, PINs or card numbers. If you can't do it, say why, then done."""
 
 _CMD = re.compile(
@@ -290,6 +299,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001  -> Iterator[str]
         yield "I'm already driving. Press Esc twice to stop me first."
         return
     stop = _Stop()
+    STATE.update(step=0, since=time.time(), took=0.0)
     desktop_control.GLIDE = True  # the pointer flies to each target, so you see it move
     done_lines: list[str] = []
     opened = ""  # an app Pilot just opened: read that window, not whatever is in front
@@ -331,6 +341,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001  -> Iterator[str]
                     yield a["text"]
                     return
                 _status(line.strip()[:60])
+                STATE["step"] += 1
                 result = _do(conv, cmd, a, said, stop, run_tool, app)
                 stop.mark()
                 done_lines.append(f"{line.strip()} -> {result[:160]}")
@@ -340,8 +351,14 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001  -> Iterator[str]
                     yield ultron_brain._announce(ultron_brain._DRAFTS[conv])
                     return
                 if cmd in _CHANGES:
-                    if not _SITE.match(a["text"]):
-                        opened = a["text"]
+                    # read what just opened, not whatever is still in front:
+                    # "Calculator", or for a site its browser window ("example")
+                    site = _SITE.match(a["text"])
+                    opened = (
+                        re.sub(r"^(https?://)?(www\.)?", "", a["text"]).split(".")[0]
+                        if site
+                        else a["text"]
+                    )
                     break  # look at the new screen before going on
             if stop.why:
                 _status("stopped")
@@ -361,6 +378,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001  -> Iterator[str]
         desktop_control.GLIDE = False
         stop.close()
         STATE["at"] = time.time()  # the idle clock starts after the run
+        STATE["took"] = STATE["at"] - STATE["since"]
         _RUN.release()
 
 

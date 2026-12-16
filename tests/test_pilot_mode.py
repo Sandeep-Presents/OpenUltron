@@ -129,3 +129,32 @@ def test_the_model_sees_names_not_numbers():
     shown = p._plain('{"elements": ["#14 Button Clear", "#3 Edit Search \\"x\\""]}')
     assert shown == '{"elements": ["Clear (Button)", "Search \\"x\\" (Edit)"]}'
     assert p.parse('click "Clear (Button)"')[1]["name"] == "Clear"
+
+
+def test_open_reuses_an_open_app_and_tab(monkeypatch):
+    from ultron.server import pc_control
+
+    focused = []
+    monkeypatch.setattr(
+        pc_control, "_running", lambda app: 42 if app == "calculator" else None
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "ultron.server.desktop_control",
+        types.SimpleNamespace(focus=focused.append),
+    )
+    out = pc_control.run("open_app", {"name": "Calculator"}, "open calculator")
+    assert (
+        out == "Calculator was already open; I brought it to the front."
+        and focused == [42]
+    )
+
+    monkeypatch.setattr(pc_control, "_switch_to_tab", lambda site: site == "github.com")
+    out = pc_control.run("open_website", {"url_or_search": "github.com"}, "open github")
+    assert out == "github.com was already open; I switched to its tab."
+
+
+def test_after_opening_a_site_it_reads_the_browser_window_for_it(monkeypatch):
+    calls, run_tool = _setup(monkeypatch, ['open "www.example.com"\n', 'done "Open."'])
+    list(p.run("t", "open example.com", run_tool))
+    assert [a["app"] for n, a in calls if n == "desktop_elements"] == ["", "example"]

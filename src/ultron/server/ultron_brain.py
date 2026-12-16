@@ -2325,6 +2325,9 @@ def ultron_events(
         "vision_mini": _VISION["mini"],
         "pilot_on": pilot_mode.active(),
         "pilot_status": pilot_mode.STATE["status"],
+        "pilot_step": pilot_mode.STATE["step"],
+        "pilot_since": pilot_mode.STATE["since"],
+        "pilot_took": pilot_mode.STATE["took"],
         "owner_lock": owner_lock.locked(),
     }
 
