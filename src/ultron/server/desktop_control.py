@@ -121,6 +121,7 @@ _RISKY = re.compile(
     r"|^close( tab| window)?$",  # the browser's own Close shuts every tab
     re.I,
 )
+_TEXT_BOXES = {"Edit", "Document", "ComboBox"}
 _RISKY_KEYS = {
     "alt+f4",
     "ctrl+w",
@@ -318,9 +319,44 @@ def _window(app: str) -> Any:
 
     want = (app or "").lower().strip().removesuffix(".exe")
     if not want or want in {"active", "current", "this"}:
-        return auto.ControlFromHandle(_user32.GetForegroundWindow())
+        return auto.ControlFromHandle(_front())
     hwnd = _find_hwnd(want, _APPS.get(want, want))
     return auto.ControlFromHandle(hwnd) if hwnd else None
+
+
+def _ours(hwnd: int) -> bool:
+    """Ultron's own window: the HUD (titled "Ultron"), or the orb, pill and cursor
+    (this process)."""
+    pid = w.DWORD()
+    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    buf = ctypes.create_unicode_buffer(64)
+    _user32.GetWindowTextW(hwnd, buf, 64)
+    return buf.value == "Ultron" or pid.value == _kernel32.GetCurrentProcessId()
+
+
+def _front() -> int:
+    """The window in front, skipping Ultron's own: the user just typed into the HUD,
+    but means the page behind it."""
+    fg = _user32.GetForegroundWindow()
+    if not _ours(fg):
+        return fg
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def each(hwnd: int, _lp: int) -> bool:  # top to bottom, in z-order
+        if (
+            _user32.IsWindowVisible(hwnd)
+            and not _user32.IsIconic(hwnd)
+            and _user32.GetWindowTextLengthW(hwnd)
+            and not _user32.GetWindowLongW(hwnd, -20) & 0x80  # WS_EX_TOOLWINDOW
+            and not _ours(hwnd)
+        ):
+            found.append(hwnd)
+            return False
+        return True
+
+    _user32.EnumWindows(each, 0)
+    return found[0] if found else fg
 
 
 def app_window(app: str) -> int | None:
@@ -824,7 +860,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 "double": bool(args.get("double")),
                 "right": bool(args.get("right")),
             }
-            if _RISKY.search(ctrl.name or target):
+            # A text box named "Post body" only takes typing; buttons and links act.
+            if ctrl.type not in _TEXT_BOXES and _RISKY.search(ctrl.name or target):
                 return {
                     "confirm": f"I'm about to click “{ctrl.name}” in {win.Name}. That may delete, send, buy, install "
                     "or change something. Say yes to click it, or cancel.",

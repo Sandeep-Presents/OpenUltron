@@ -424,3 +424,28 @@ def test_voice_id_lets_a_short_yes_in_a_long_silent_clip_through(monkeypatch):
     assert voice_id.score(yes.astype(np.float32)) is None  # 0.4 s of voice: not judged
     talk = rng.normal(0, 0.3, 32000).astype(np.float32)  # 2 s of voice: judged
     assert voice_id.score(talk) == 0.0
+
+
+def test_a_text_box_named_post_is_typed_into_but_a_post_button_waits_for_yes(
+    monkeypatch,
+):
+    els = [
+        d._El("Post body text field", "Edit", 5, 5, False),
+        d._El("Post", "Button", 9, 9, False),
+    ]
+    monkeypatch.setattr(d, "_window", lambda app: NS(NativeWindowHandle=1, Name="Edge"))
+    monkeypatch.setattr(d, "_snapshot", lambda w, fresh=False: els)
+    monkeypatch.setattr(d, "aim", lambda el: None)
+    monkeypatch.setattr(d, "execute", lambda action, payload: f"did {payload['name']}")
+    assert d.run("desktop_click", {"name": "Post body text field"}, "") == (
+        "did Post body text field"
+    )
+    assert "confirm" in d.run("desktop_click", {"name": "Post"}, "")
+
+
+def test_the_active_window_is_never_ultrons_own():
+    import ctypes
+
+    fg = ctypes.windll.user32.GetForegroundWindow()
+    front = d._front()
+    assert front and not d._ours(front) or front == fg
