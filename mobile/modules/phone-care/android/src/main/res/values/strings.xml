@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reach_summary">Floating button, and doing tasks in your apps</string>
+    <string name="reach_about">Lets Ultron do what you ask inside your other apps, and shows its button on top of them.\n\nUltron reads the screen and presses buttons only while it works on something you asked for. What it reads for a task goes to the AI service you chose. It asks you before it uses an app, and before it sends, buys or deletes anything. It stays out of banking, payment and password apps.\n\nYou can switch this off here at any time.</string>
+</resources>
