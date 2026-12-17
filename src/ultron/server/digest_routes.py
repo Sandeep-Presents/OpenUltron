@@ -110,6 +110,8 @@ def create_digest_router(*, db_path: str = "") -> APIRouter:
 
         try:
             _save_digest_schedule(enabled=body.enabled, cron=cron)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         except Exception as exc:
             raise HTTPException(
                 status_code=500,

@@ -447,3 +447,38 @@ def test_a_gain_smaller_than_the_run_to_run_gap_is_not_kept(gpu, monkeypatch):
     g._tune("overclock", max_core_gain=30, core_step=30, power_step=5)
     result = json.loads(g.RESULT.read_text(encoding="utf-8"))
     assert result["settings"]["core_offset_mhz"] == 100
+
+
+def test_a_failed_restore_is_said_and_the_backup_kept(gpu, monkeypatch):
+    def hung(*_a, **_k):
+        raise g.AfterburnerError("did not apply")
+
+    monkeypatch.setattr(
+        g, "run_benchmark", lambda stop=None: {"ok": False, "reason": "did_not_start"}
+    )
+    monkeypatch.setattr(g, "restore_backup", hung)
+    g._tune("both", max_core_gain=90, core_step=30, power_step=5)
+    assert g._STATE["restored"] is None
+    assert "pas pu" in gpu.said[-1] or "could not" in gpu.said[-1]
+    assert g.BACKUP.exists()  # the user's real settings, kept for a retry
+
+
+def test_tuning_restores_a_leftover_backup_before_it_starts(gpu, monkeypatch):
+    g._STATE["running"] = False
+    monkeypatch.setattr(g, "game_exe", lambda: "Cyberpunk2077.exe")
+    monkeypatch.setattr(g, "_alive", lambda pid: False)
+    snap = {"core_mhz": 7, "mem_mhz": 7, "power_limit": 100, "offsets": [], "pid": 1}
+    g.BACKUP.write_text(json.dumps(snap), encoding="utf-8")
+    monkeypatch.setattr(g, "_tune", lambda *a: None)  # no real run in this test
+    assert g.start_tuning("both")["started"] is True
+    assert gpu.s["core_mhz"] == 7  # real settings back before the new run saves its own
+
+    # Still failing to restore: the run does not start and does not overwrite them.
+    g._STATE["running"] = False
+    g.BACKUP.write_text(json.dumps(snap), encoding="utf-8")
+    monkeypatch.setattr(
+        g, "restore_backup", lambda: (_ for _ in ()).throw(g.AfterburnerError("x"))
+    )
+    out = g.start_tuning("both")
+    assert out["started"] is False
+    assert json.loads(g.BACKUP.read_text(encoding="utf-8"))["core_mhz"] == 7

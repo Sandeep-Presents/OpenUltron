@@ -219,3 +219,28 @@ class TestDigestScheduleEndpoints:
         assert data["cron"] == "0 6 * * *"
         mock_save.assert_called_once_with(enabled=False, cron="0 6 * * *")
         mock_cancel.assert_called_once()
+
+    def test_schedule_endpoint_rejects_a_cron_that_would_break_the_config(
+        self, client, tmp_path
+    ):
+        """A quote or newline in the cron is refused before config.toml is touched."""
+        cfg_path = tmp_path / "config.toml"
+        cfg_path.write_text('[server]\nhost = "127.0.0.1"\n', encoding="utf-8")
+        with patch("ultron.cli.digest_cmd.DEFAULT_CONFIG_PATH", cfg_path):
+            for bad in ['0 7 * * "', "0 7 * * *\n[server]\nhost = '0.0.0.0'"]:
+                resp = client.post(
+                    "/api/digest/schedule", json={"enabled": True, "cron": bad}
+                )
+                assert resp.status_code == 400
+        assert cfg_path.read_text(encoding="utf-8") == '[server]\nhost = "127.0.0.1"\n'
+
+
+def test_save_digest_schedule_keeps_non_ascii_text(tmp_path):
+    from ultron.cli.digest_cmd import _save_digest_schedule
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text('[agent]\nname = "Ámélie"\n', encoding="utf-8")
+    with patch("ultron.cli.digest_cmd.DEFAULT_CONFIG_PATH", cfg_path):
+        _save_digest_schedule(enabled=True, cron="30 7 * * 1-5")
+    text = cfg_path.read_text(encoding="utf-8")
+    assert 'name = "Ámélie"' in text and 'schedule = "30 7 * * 1-5"' in text

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 from typing import Optional
 
@@ -49,12 +50,15 @@ def _play_audio(audio_path: str) -> None:
 
 def _save_digest_schedule(enabled: bool, cron: str) -> None:
     """Persist digest schedule to config.toml."""
+    # The value is written raw into TOML: a quote or newline would break the config.
+    if not re.fullmatch(r"[0-9A-Za-z*/,\- ]{1,100}", cron):
+        raise ValueError(f"invalid cron expression: {cron!r}")
     config_path = DEFAULT_CONFIG_PATH
 
     # Read existing TOML content (or start fresh)
     content = ""
     if config_path.exists():
-        content = config_path.read_text()
+        content = config_path.read_text(encoding="utf-8")
 
     # Check if [digest] section already exists
     lines = content.split("\n")
@@ -94,7 +98,7 @@ def _save_digest_schedule(enabled: bool, cron: str) -> None:
         new_lines.append("")
 
     config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text("\n".join(new_lines))
+    config_path.write_text("\n".join(new_lines), encoding="utf-8")
 
 
 def _create_scheduler_task(cron: str, timezone_name: str = "") -> Optional[str]:

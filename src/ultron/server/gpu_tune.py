@@ -852,28 +852,40 @@ def _tune(mode: str, max_core_gain: int, core_step: int, power_step: int) -> Non
         _STATE.update(done=True, result=result)
         _say(_summary(result))
     except _Abort as stop:
-        try:
-            restored = restore_backup()
-        except Exception:  # Afterburner gone: the reboot profile still applies
-            logger.exception("gpu_tune: could not restore the backup")
-            restored = None
-        _STATE.update(done=True, error=str(stop), restored=restored)
-        _say(_abort_text(str(stop)))
+        if _put_back(str(stop)):
+            _say(_abort_text(str(stop)))
     except Exception as exc:
         logger.exception("gpu_tune failed")
-        try:
-            restored = restore_backup()
-        except Exception:
-            restored = None
-        _STATE.update(done=True, error=str(exc), restored=restored)
-        _say(
-            "Le réglage GPU a échoué, j'ai remis vos réglages d'avant."
-            if _fr()
-            else "GPU tuning failed; your previous settings are back."
-        )
+        if _put_back(str(exc)):
+            _say(
+                "Le réglage GPU a échoué, j'ai remis vos réglages d'avant."
+                if _fr()
+                else "GPU tuning failed; your previous settings are back."
+            )
     finally:
         _reopen()
         _STATE["running"] = False
+
+
+def _put_back(error: str) -> bool:
+    """Restore the pre-tuning settings after a failed run; False (and say so) if that fails."""
+    had_backup = BACKUP.exists()
+    try:
+        restored = restore_backup()
+    except Exception:  # Afterburner gone or hung: the backup stays for a retry
+        logger.exception("gpu_tune: could not restore the backup")
+        restored = None
+    _STATE.update(done=True, error=error, restored=restored)
+    if restored is None and had_backup:
+        _say(
+            "Je n'ai pas pu remettre vos réglages GPU d'avant : les réglages de test sont "
+            "peut-être encore actifs. Dites « remets mes réglages GPU » pour réessayer."
+            if _fr()
+            else "I could not put your previous GPU settings back; the test settings may "
+            'still be live. Say "restore my GPU settings" to try again.'
+        )
+        return False
+    return True
 
 
 def _quiet() -> None:
@@ -974,6 +986,15 @@ def start_tuning(
         if game_exe() is None:
             return {"started": False, "why": _abort_text("not_installed")}
         read_settings()  # fails early if Afterburner is not running
+        # A backup left by a run whose restore failed holds the user's real settings:
+        # put them back first, never overwrite them with test values.
+        _recover()
+        if BACKUP.exists():
+            return {
+                "started": False,
+                "why": "the settings saved before the last tuning run could not be "
+                "restored yet; restore them (gpu_restore) first",
+            }
         busy = gpu_busy()
         if busy:
             return {"started": False, "why": _gpu_busy_text(busy), "busy": busy}
