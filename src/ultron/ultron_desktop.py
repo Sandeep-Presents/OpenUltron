@@ -169,8 +169,12 @@ def ensure_services() -> None:
     """Start OmniRoute and the Ultron server (hidden) unless already running."""
     global API, HUD, HUD_PORT
     out = open(HOME_DIR / "desktop-services.log", "ab")  # noqa: SIM115 -- lives as long as the children
-    if not _port_open(20128):
-        omni = Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
+    omni = Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
+    if not _port_open(20128) and not omni.exists():
+        # OmniRoute is an optional cloud gateway; without it Ultron runs on
+        # the engine in config.toml (e.g. local Ollama) instead of crashing.
+        log.info("OmniRoute is not installed (%s); skipping it", omni)
+    elif not _port_open(20128):
         log.info("Starting OmniRoute")
         _CHILDREN.append(
             subprocess.Popen(
