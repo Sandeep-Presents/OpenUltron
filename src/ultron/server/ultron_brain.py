@@ -17,6 +17,7 @@ import os
 import re
 import smtplib
 import sys
+import threading
 import time
 from datetime import datetime
 from email.header import decode_header, make_header
@@ -29,6 +30,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from ultron.server import conversation_memory
 from ultron.server.ultron_safety import log_action, recent_actions, redact
 
 logger = logging.getLogger(__name__)
@@ -1463,6 +1465,29 @@ def reply_stream(conv: str, messages: list[dict[str, Any]]):
 
 
 def reply_events(conv: str, messages: list[dict[str, Any]]):
+    """_reply_events, plus keeping what was said for later sessions."""
+    said = next(
+        (m.get("content") for m in reversed(messages) if m.get("role") == "user"), ""
+    )
+    answer = ""
+    try:
+        threading.Thread(
+            target=conversation_memory.summarize_finished, args=(_chat,), daemon=True
+        ).start()
+        for item in _reply_events(conv, messages):
+            if isinstance(item, str):
+                answer += item
+            yield item
+    finally:
+        try:
+            forgetting = re.search(r"\b(forget|delete|erase)\b", str(said), re.I)
+            if isinstance(said, str) and not forgetting:
+                conversation_memory.record(said, answer)
+        except Exception:
+            logger.warning("Could not keep the conversation", exc_info=True)
+
+
+def _reply_events(conv: str, messages: list[dict[str, Any]]):
     """Like reply_stream, but also yields small status dicts for the HUD orb.
 
     Text comes as str. Status comes as dicts:
@@ -1519,7 +1544,7 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     )
     guard = {
         "role": "system",
-        "content": f"{_guard_prompt()}{memory}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
+        "content": f"{_guard_prompt()}{memory}{conversation_memory.context()}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}.",
     }
     said_before = [
         m["content"]

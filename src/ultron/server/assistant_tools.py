@@ -635,6 +635,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             n = con.execute(
                 "DELETE FROM memory WHERE fact LIKE ?", (f"%{words}%",)
             ).rowcount
+        from ultron.server import conversation_memory
+
+        n += conversation_memory.forget(words)
         return f"Forgot {n} thing(s)." if n else "I had nothing like that saved."
 
     if name == "recall":
