@@ -346,7 +346,8 @@ def _find_hwnd(want: str, alias: str) -> int | None:
         return cached
     fg = _user32.GetForegroundWindow()
     exes: dict[int, str] = {}
-    best: list[int] = []
+    by_app: list[int] = []  # the app itself (exe name)
+    by_title: list[int] = []  # only a title containing the words
 
     @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
     def each(hwnd: int, _lp: int) -> bool:
@@ -367,12 +368,20 @@ def _find_hwnd(want: str, alias: str) -> int | None:
         exe = exes[pid.value]
         # UWP apps (Calculator, Settings) live in an ApplicationFrameHost window
         # titled with the app's name, so the title match covers them.
-        if exe == alias or (alias and alias in exe) or want in buf.value.lower():
-            if not best or hwnd == fg:
-                best[:] = [hwnd]
+        # The app's own windows win over a title match: closing "edge" must
+        # not hit a Notepad titled "Pledge.txt" that is higher in the z-order.
+        if exe == alias or (alias and alias in exe):
+            found = by_app
+        elif want in buf.value.lower():
+            found = by_title
+        else:
+            return True
+        if not found or hwnd == fg:
+            found[:] = [hwnd]
         return True
 
     _user32.EnumWindows(each, 0)
+    best = by_app or by_title
     if best:
         _HWNDS[want] = best[0]
         return best[0]

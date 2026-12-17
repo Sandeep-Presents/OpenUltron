@@ -226,7 +226,27 @@ def _host(target: str) -> str:
     return host.lower().rstrip(".")
 
 
+# The user's own words when they set or switch a program: scope is theirs to
+# give, never something a web page or email talks the model into.
+_SCOPE_WORDS = re.compile(
+    r"bug.?bount|scope|p[ée]rim[èe]tre|hackerone|bugcrowd|intigriti|yeswehack", re.I
+)
+
+
+def _bad_pattern(pattern: str) -> bool:
+    """A scope entry too wide to be one program's: '*', '*.com', 'com'.
+
+    shortcut: only counts labels, so '*.co.uk' still passes; use the public
+    suffix list if scopes ever come from somewhere other than the user.
+    """
+    base = (pattern or "").strip().lower().rstrip(".").removeprefix("*.")
+    base = _host(base) or base
+    return "*" in base or base.count(".") < 1
+
+
 def _match(host: str, pattern: str) -> bool:
+    if _bad_pattern(pattern):
+        return False
     pat = (pattern or "").strip().lower().rstrip(".")
     if pat.startswith("*."):  # wildcard: the apex and any subdomain
         base = pat[2:]
@@ -299,7 +319,8 @@ def _probe(url: str) -> dict[str, Any] | None:
         r = httpx.get(
             url,
             timeout=15,
-            follow_redirects=True,
+            # A redirect can point outside the scope (www.site.com -> admin.site.com).
+            follow_redirects=False,
             headers={"User-Agent": "Mozilla/5.0 (Ultron bug-bounty recon)"},
         )
     except Exception:
@@ -451,6 +472,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if action == "list":
             progs = [p.stem for p in _DIR.glob("*.json") if p.name != "_state.json"]
             return {"programs": progs, "active": _active_name()}
+        if action not in ("list", "show") and not _SCOPE_WORDS.search(said or ""):
+            return (
+                "Only the user sets or switches the bug-bounty scope. Ask them to say "
+                "the program and its in-scope domains."
+            )
         if action in ("show", "activate"):
             program = args.get("program") or _active_name()
             data = _load(program) if program else None
@@ -473,6 +499,12 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         in_scope = [s.strip() for s in (args.get("in_scope") or []) if s.strip()]
         if not program or not in_scope:
             return "To start a session I need the program name and at least one in-scope domain you're authorized to test."
+        too_wide = [p for p in in_scope if _bad_pattern(p)]
+        if too_wide:
+            return (
+                f"Refused: {', '.join(too_wide)} is too wide to be one program's scope. "
+                "Give its own domains, like *.example.com."
+            )
         data = _load(program) or {
             "program": program,
             "created": time.time(),
@@ -568,6 +600,7 @@ if __name__ == "__main__":  # self-check of the leash (no network)
     assert not _in_scope("admin.example.com", prog)[0]  # out-of-scope beats in-scope
     assert not _in_scope("site.com", prog)[0]  # exact entry: no bare apex
     assert not _in_scope("evil.com", prog)[0]
+    assert not _in_scope("victim.com", {**prog, "in_scope": ["*.com", "*", "com"]})[0]
     assert _host("https://sub.example.com:443/path") == "sub.example.com"
     _add_finding(prog, "low", "x", "a")
     _add_finding(prog, "low", "x", "a")

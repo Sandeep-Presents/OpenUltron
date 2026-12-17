@@ -182,6 +182,12 @@ def _asked(said: str, pattern: str) -> bool:
     return re.search(pattern, said or "", re.I) is not None
 
 
+def _like(words: str) -> str:
+    """A LIKE pattern matching *words* literally: '%' or '_' must not match everything."""
+    escaped = words.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def _untrusted(source: str, data: Any) -> dict[str, Any]:
     return {"untrusted": source, "data": data}
 
@@ -313,10 +319,7 @@ def _scheduler() -> None:
                 _kv("brief_sent", today)
                 from ultron.server import ultron_brain
 
-                text, _ = ultron_brain.reply(
-                    "brief", [{"role": "user", "content": "Give me my morning brief."}]
-                )
-                text = ultron_brain.persona(text)
+                text = ultron_brain.persona(ultron_brain.morning_brief_text())
                 push_event("brief", text)
                 _telegram(f"☀️ {text}")
         except Exception:
@@ -603,13 +606,13 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "forget":
         words = str(args.get("fact", "")).strip()
-        if not words or not _asked(
+        if len(words) < 3 or not _asked(
             said, r"\b(forget|delete|remove|erase|bhool|oublie|supprime|efface)\b"
         ):
             return "Only forget things when the user asks."
         with _lock, db() as con:
             n = con.execute(
-                "DELETE FROM memory WHERE fact LIKE ?", (f"%{words}%",)
+                "DELETE FROM memory WHERE fact LIKE ? ESCAPE '\\'", (_like(words),)
             ).rowcount
         return f"Forgot {n} thing(s)." if n else "I had nothing like that saved."
 
@@ -650,6 +653,14 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "cancel_reminder":
         key = str(args.get("id_or_text", "")).strip()
+        if not _asked(
+            said,
+            r"\b(cancel|delete|remove|stop|forget|clear|annule\w*|supprime\w*|enl[eè]ve\w*"
+            r"|efface\w*|oublie\w*|arr[eê]te\w*)\b",
+        ):
+            return "Only cancel reminders the user asked to cancel."
+        if not key.isdigit() and len(key) < 3:
+            return "Which reminder? Give its number or a few words of it."
         with _lock, db() as con:
             if key.isdigit():
                 n = con.execute(
@@ -657,8 +668,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 ).rowcount
             else:
                 n = con.execute(
-                    "UPDATE reminders SET done=1 WHERE done=0 AND text LIKE ?",
-                    (f"%{key}%",),
+                    "UPDATE reminders SET done=1 WHERE done=0 AND text LIKE ? ESCAPE '\\'",
+                    (_like(key),),
                 ).rowcount
         return f"Cancelled {n} reminder(s)." if n else "No matching reminder."
 

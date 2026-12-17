@@ -164,3 +164,39 @@ def test_windows_security_prompt_that_stays_is_left_to_the_user(dc, monkeypatch)
     )
     out = dc.execute("close", {"app": "Sécurité Windows", "hwnd": 222})
     assert "click Cancel or enter their PIN themselves" in out
+
+
+def test_the_app_itself_beats_a_title_that_contains_its_name(dc, monkeypatch):
+    """'edge' must close Edge, not a Notepad titled 'Pledge.txt' above it."""
+    # z-order: the Notepad first, then Edge; neither is in front.
+    wins = {1: ("Pledge.txt - Bloc-notes", 10), 2: ("Nouvel onglet - Edge", 20)}
+    exes = {10: "notepad.exe", 20: "msedge.exe"}
+
+    class User32:
+        def GetForegroundWindow(self):
+            return 99
+
+        def GetWindowTextLengthW(self, h):
+            return len(wins[h][0])
+
+        def IsWindowVisible(self, h):
+            return True
+
+        def GetWindowTextW(self, h, buf, n):
+            buf.value = wins[h][0]
+
+        def GetWindowThreadProcessId(self, h, ref):
+            ref._obj.value = wins[h][1]
+
+        def EnumWindows(self, cb, _lp):
+            for h in wins:
+                cb(h, 0)
+
+    monkeypatch.setattr(dc, "_user32", User32())
+    monkeypatch.setattr(
+        dc.psutil, "Process", lambda pid: SimpleNamespace(name=lambda: exes[pid])
+    )
+    monkeypatch.setattr(dc, "_HWNDS", {})
+    assert dc._find_hwnd("edge", "msedge") == 2
+    # A title match is still found when no app has that name.
+    assert dc._find_hwnd("pledge", "pledge") == 1
