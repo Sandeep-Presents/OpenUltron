@@ -379,3 +379,39 @@ def test_benchmark_tool_checks_the_gpu_before_closing_apps(gpu, monkeypatch):
     out = json.loads(g.execute("gpu_benchmark", {}))
     assert out["reason"] == "gpu_busy" and "blender" in out["why"]
     assert gpu.calls == [] and gpu.runs == []
+
+
+def test_cycle_alternates_until_a_whole_cycle_gains_nothing(gpu):
+    """Overclock, undervolt, overclock... and stop once nothing improves."""
+    gpu.crash_core = 250
+    g._tune("cycle", max_core_gain=300, core_step=30, power_step=5)
+    result = json.loads(g.RESULT.read_text(encoding="utf-8"))
+    s = result["settings"]
+    assert 1 < g._STATE["cycles"] <= g._MAX_CYCLES
+    assert s["core_offset_mhz"] < 250  # never at or above the clock that crashed
+    assert s["power_limit_pct"] < 110  # undervolted after the overclock
+    # Never more than 3% under the best frames seen, however many cycles ran.
+    best = max(r["avg_fps"] for r in g._STATE["runs"] if r.get("ok"))
+    assert result["after"]["avg_fps"] >= best * 0.97
+
+
+def test_one_cycle_only_outside_cycle_mode(gpu):
+    g._tune("both", max_core_gain=300, core_step=30, power_step=5)
+    assert g._STATE["cycles"] == 1
+
+
+def test_a_run_mostly_behind_other_windows_stops_and_restores(gpu, monkeypatch):
+    real = gpu.bench
+    monkeypatch.setattr(
+        g, "run_benchmark", lambda stop=None: {**real(stop), "in_front_pct": 40}
+    )
+    before = dict(gpu.s)
+    g._tune("overclock", max_core_gain=300, core_step=30, power_step=5)
+    assert g._STATE["error"] == "not_in_front"
+    assert gpu.s == before
+    assert "derrière" in gpu.said[-1] or "behind" in gpu.said[-1]
+
+
+def test_loading_without_a_window_does_not_count_as_behind(monkeypatch):
+    monkeypatch.setattr(g, "_game_window", lambda: None)
+    assert g._keep_game_in_front() is None

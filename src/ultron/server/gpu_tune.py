@@ -328,8 +328,9 @@ def _game_window() -> int | None:
     return found[0] if found else None
 
 
-def _keep_game_in_front() -> bool:
-    """Bring the game to the front; True if it is the foreground window.
+def _keep_game_in_front() -> bool | None:
+    """Bring the game to the front; True if it is the foreground window,
+    None while it has no window yet (loading: not counted either way).
 
     Started by Ultron's background server, the game opens behind other windows,
     and a game in the background is capped (the NVIDIA driver's background
@@ -337,7 +338,7 @@ def _keep_game_in_front() -> bool:
     """
     hwnd = _game_window()
     if hwnd is None:
-        return False
+        return None
     if ctypes.windll.user32.GetForegroundWindow() == hwnd:
         return True
     try:
@@ -457,10 +458,10 @@ def run_benchmark(
         running = _running()
         seen_game = seen_game or running
         if running:
-            if _keep_game_in_front():
-                in_front += 1
-            else:
-                behind += 1
+            front = _keep_game_in_front()
+            if front is not None:
+                in_front += front
+                behind += not front
             try:
                 s = sensors()
                 if (
@@ -652,6 +653,9 @@ def reopen_background(closed: list[dict[str, Any]] | None = None) -> list[str]:
 # -- automatic tuning ------------------------------------------------------------
 
 _STATE: dict[str, Any] = {"running": False}
+# "cycle" mode: overclock then undervolt, again and again, until a whole cycle
+# changes nothing (each step must win measurable frames or power).
+_MAX_CYCLES = 4
 _STOP = threading.Event()
 _LOCK = threading.Lock()
 
@@ -706,6 +710,11 @@ def _bench(label: str) -> dict[str, Any]:
         _STATE["busy"] = r.get("busy", [])
     if r["reason"] in ("not_installed", "did_not_start", "stopped", "gpu_busy"):
         raise _Abort(r["reason"])
+    front = r.get("in_front_pct")
+    if r["ok"] and front is not None and front < 90:
+        # Mostly behind other windows: the driver caps its frames, so its numbers
+        # would steer the tuning wrong (the first real runs: 13 fps).
+        raise _Abort("not_in_front")
     return r
 
 
@@ -745,45 +754,68 @@ def _tune(mode: str, max_core_gain: int, core_step: int, power_step: int) -> Non
             if not ref["ok"]:
                 raise _Abort("stock_unstable")
         baseline = dict(ref)
-        if mode in ("overclock", "both"):
-            # Core: climb while it stays stable and still gains frames.
-            best_core, flat, crashed = core, 0, False
-            for c in range(core + core_step, core + max_core_gain + 1, core_step):
-                if c > cur["core_range"][1]:
-                    break
-                apply(c, mem, power)
-                r = _bench(f"cœur +{c} MHz")
-                if not r["ok"]:
-                    crashed = True
-                    break
-                if _better(r, ref, 1.003):
-                    best_core, ref, flat = c, r, 0
-                else:
-                    flat += 1
-                    if flat >= 2:  # no gain any more: more clock only adds heat
+        # The best frames seen: an undervolt may cost up to 3% of them, never more,
+        # however many cycles run.
+        peak = ref
+        core_crash = mem_crash = None  # the lowest offsets that crashed so far
+        cycles = _MAX_CYCLES if mode == "cycle" else 1
+        for cycle in range(1, cycles + 1):
+            start = (core, mem, power)
+            if mode in ("overclock", "both", "cycle"):
+                # Core: climb while it stays stable and still gains frames.
+                best_core, flat, crashed = core, 0, False
+                for c in range(core + core_step, core + max_core_gain + 1, core_step):
+                    if c > cur["core_range"][1] or (core_crash and c >= core_crash):
                         break
-            margin = 15 if crashed and best_core > core else 0
-            core = best_core
-            # Memory: climb in 250 MHz steps up to the slider's maximum.
-            for mm in range(mem + 250, cur["mem_range"][1] + 1, 250):
-                apply(core, mm, power)
-                r = _bench(f"mémoire +{mm} MHz")
-                if not r["ok"] or not _better(r, ref, 0.998):
-                    break
-                mem, ref = mm, r
-            # One clock bin under the step that crashed, applied after the memory search
-            # so memory steps were compared at the same core clock as `ref`.
-            core -= margin
-            apply(core, mem, power)
-        if mode in ("undervolt", "both"):
-            # Lower the power limit while the frames stay within 3% and nothing crashes:
-            # the GPU settles on lower-voltage points of its curve (less heat and noise).
-            for pl in range(power - power_step, cur["power_range"][0] - 1, -power_step):
-                apply(core, mem, pl)
-                r = _bench(f"limite de puissance {pl} %")
-                if not r["ok"] or not _better(r, ref, 0.97):
-                    break
-                power = pl
+                    apply(c, mem, power)
+                    r = _bench(f"cœur +{c} MHz")
+                    if not r["ok"]:
+                        crashed, core_crash = True, c
+                        break
+                    if _better(r, ref, 1.003):
+                        best_core, ref, flat = c, r, 0
+                    else:
+                        flat += 1
+                        if flat >= 2:  # no gain any more: more clock only adds heat
+                            break
+                margin = 15 if crashed and best_core > core else 0
+                core = best_core
+                # Memory: climb in 250 MHz steps up to the slider's maximum.
+                for mm in range(mem + 250, cur["mem_range"][1] + 1, 250):
+                    if mem_crash and mm >= mem_crash:
+                        break
+                    apply(core, mm, power)
+                    r = _bench(f"mémoire +{mm} MHz")
+                    if not r["ok"]:
+                        mem_crash = mm
+                    if not r["ok"] or not _better(r, ref, 0.998):
+                        break
+                    mem, ref = mm, r
+                # One clock bin under the step that crashed, applied after the memory
+                # search so memory steps were compared at the same core clock as `ref`.
+                core -= margin
+                apply(core, mem, power)
+                if ref["avg_fps"] > peak["avg_fps"]:
+                    peak = ref
+            if mode in ("undervolt", "both", "cycle"):
+                # Lower the power limit while the frames stay within 3% of the best
+                # and nothing crashes: the GPU settles on lower-voltage points of its
+                # curve (less heat and noise).
+                for pl in range(
+                    power - power_step, cur["power_range"][0] - 1, -power_step
+                ):
+                    apply(core, mem, pl)
+                    r = _bench(f"limite de puissance {pl} %")
+                    if not r["ok"] or not _better(r, peak, 0.97):
+                        break
+                    # The next overclock pass must beat the run at these settings.
+                    power, ref = pl, r
+                apply(core, mem, power)
+            _STATE["cycles"] = cycle
+            if (core, mem, power) == start:
+                break  # a whole cycle found nothing better: the gain is ~0
+            if mode == "cycle":
+                _log(f"cycle {cycle} : +{core} MHz, mém. +{mem} MHz, {power} %")
         final = apply(core, mem, power)
         check = _bench("vérification finale")
         if not check["ok"]:
@@ -800,7 +832,11 @@ def _tune(mode: str, max_core_gain: int, core_step: int, power_step: int) -> Non
         _STATE.update(done=True, result=result)
         _say(_summary(result))
     except _Abort as stop:
-        restored = restore_backup()
+        try:
+            restored = restore_backup()
+        except Exception:  # Afterburner gone: the reboot profile still applies
+            logger.exception("gpu_tune: could not restore the backup")
+            restored = None
         _STATE.update(done=True, error=str(stop), restored=restored)
         _say(_abort_text(str(stop)))
     except Exception as exc:
@@ -874,6 +910,8 @@ def _abort_text(code: str) -> str:
         "not_installed": "Cyberpunk 2077 n'est pas installé, je ne peux pas lancer son benchmark.",
         "did_not_start": "Le benchmark de Cyberpunk ne s'est pas lancé. J'ai remis vos réglages.",
         "stopped": "Réglage GPU arrêté, vos réglages d'avant sont remis.",
+        "not_in_front": "Le jeu restait derrière d'autres fenêtres, donc bridé par le pilote : "
+        "j'ai arrêté et remis vos réglages. Laissez l'écran déverrouillé pendant le réglage.",
         "stock_unstable": "Même en réglages d'usine le benchmark plante. J'ai tout remis comme avant.",
         "final_unstable": "La vérification finale a planté, j'ai remis vos réglages d'avant.",
     }
@@ -881,6 +919,8 @@ def _abort_text(code: str) -> str:
         "not_installed": "Cyberpunk 2077 is not installed, so I can't run its benchmark.",
         "did_not_start": "Cyberpunk's benchmark did not start. Your settings are back.",
         "stopped": "GPU tuning stopped; your previous settings are back.",
+        "not_in_front": "The game stayed behind other windows, so the driver capped it: "
+        "I stopped and put your settings back. Keep the screen unlocked while tuning.",
         "stock_unstable": "The benchmark crashes even at stock settings. Everything is back as before.",
         "final_unstable": "The final check crashed; your previous settings are back.",
     }
@@ -917,7 +957,7 @@ def start_tuning(
         busy = gpu_busy()
         if busy:
             return {"started": False, "why": _gpu_busy_text(busy), "busy": busy}
-        mode = mode if mode in ("overclock", "undervolt", "both") else "both"
+        mode = mode if mode in ("overclock", "undervolt", "both", "cycle") else "both"
         _STOP.clear()
         _STATE.clear()
         _STATE.update(
@@ -943,6 +983,7 @@ def status() -> dict[str, Any]:
         "mode",
         "started",
         "phase",
+        "cycles",
         "done",
         "error",
         "result",
@@ -1042,9 +1083,11 @@ TOOLS = [
                 "properties": {
                     "mode": {
                         "type": "string",
-                        "enum": ["overclock", "undervolt", "both"],
+                        "enum": ["overclock", "undervolt", "both", "cycle"],
                         "description": "overclock = more frames; undervolt = less heat and power at nearly "
-                        "the same frames (lowest power limit within 3%); both = default.",
+                        "the same frames (lowest power limit within 3%); both = one overclock then one "
+                        "undervolt (default); cycle = overclock, undervolt, overclock... again until a "
+                        "whole cycle gains nothing (up to 4 cycles, several hours).",
                     }
                 },
             },
