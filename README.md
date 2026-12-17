@@ -54,6 +54,7 @@ Most "personal" assistants send every word you say to someone else's server and 
 
   <img src="assets/pilot-demo.gif" alt="Pilot mode: asked to add 12 and 30, then multiply 7 by 8, a red AI cursor clicks Calculator's buttons by itself and gets 42, then 56" width="600">
 - ⚡ **Sub-second replies.** Instant local path for time, volume, media, brightness, lock and app launching (~0.1 s, no model call). Cloud replies stream sentence by sentence.
+- 📲 **Phone app.** A separate Ultron for Android and iPhone that runs on the phone alone: contacts, calendar, alarms, apps, settings and phone cleaning. See [mobile/README.md](mobile/README.md).
 - 🆓 **Free cloud brain.** NVIDIA Nemotron + OpenRouter `:free` models through [OmniRoute](https://github.com/cheaper-inference/OmniRoute), with automatic fallback between them.
 - 🏠 **Local fallback.** Any [Ollama](https://ollama.com) model (default `qwen3.5:2b`, runs on a 4 GB GPU).
 - 🧰 **Real tools.** Weather, web search, reminders + morning brief, Google Calendar, Gmail (read + draft), memory, files, clipboard, media keys, open/close apps, browser automation, "what's on my screen".

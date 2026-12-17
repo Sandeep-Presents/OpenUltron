@@ -33,6 +33,43 @@ both append each exchange to `~/.openjarvis/ultron_history.jsonl`, and the HUD
 opens where you left off. Each line has an id, so a retried upload is stored
 once.
 
+**Phone app** (`mobile/`, Expo) — Ultron on Android or iPhone, with the neural orb.
+It runs on the phone alone, with the phone's own speech recognition and voice, and
+an AI model you choose. It can find, add, change and delete contacts and calendar
+events, set alarms, timers and reminders, open apps and settings pages, and prepare
+calls and messages. Changes to contacts and events wait for a tap. Simple commands
+need no AI model.
+
+**Phone care** (Android) — see what fills the phone, and move junk, duplicates,
+installers, old downloads, large files and leftovers of removed apps to a trash
+that keeps them for 30 days. Lists apps by size and by how long they went unused.
+Nothing is deleted without being shown first, and the AI can't delete files.
+It clears every app's cache and stops apps by itself. With
+[Shizuku](https://shizuku.rikka.app) on the phone it can also freeze and limit apps,
+and freeze, remove and put back apps that came with the phone, using the
+ratings of Universal Android Debloater Next Generation, and show and change what an app
+may use. Only a fixed list of commands can run, each result is checked, and changes to
+apps can be undone. Any app's internet can be blocked through a VPN that stays on the
+phone; that needs no Shizuku. A Speed page says what slows the phone down: heat, full
+storage, little memory, and with Shizuku which apps use the processor, memory and battery.
+
+**Playing and searching** — "open YouTube and play Lonely by Akon" finds the video and
+plays it. Music apps that support Android's play command can be named too. Ultron can
+open an app with a search filled in, pause, skip, and set the volume.
+
+**"Hey Ultron"** (Android 10+, off until you switch it on) — call Ultron from any app, also
+when it is closed or the screen is off. The phone itself listens for the name, with
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx); that sound isn't kept or sent. While the
+phone is locked it only does what the lock screen offers too, such as music and flashlight.
+
+**Work in my apps** (Android 9+, off until you switch it on) — one switch under Android's
+Accessibility, with no second app. Ultron's button stays on top of other apps, so you can
+talk or type to it anywhere. With an AI model it does whole tasks across apps: it opens them,
+reads the screen, presses buttons and types. It also flips Wi-Fi, Bluetooth, mobile data,
+location, dark mode and battery saver. It asks before it uses an app and before it sends, buys
+or deletes, and stays out of banking, payment and password apps, protected screens, and the
+security pages of Android's settings.
+
 ### Fixed
 
 - The HUD skipped speaking sentences written only in Hindi (Devanagari) script.
