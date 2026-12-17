@@ -106,6 +106,7 @@ Pilot looks at up to 8 screens per request. For a long job it stops and asks; sa
 - 🏠 **Works offline.** No internet? It falls back to a local [Ollama](https://ollama.com) model that runs on a 4 GB GPU.
 - 🆓 **Any brain you like.** Free NVIDIA Nemotron and OpenRouter models by default, or your own key for Gemini, OpenAI, Claude, GLM, DeepSeek or any OpenAI-compatible service.
 - 📱 **Telegram.** Send a text or a voice note from your phone, get a voice reply back.
+- 📲 **Phone app.** A separate Ultron for Android that runs on the phone alone, no PC needed: contacts, calendar, alarms, apps, settings and phone cleaning. The iPhone version is untested. See [mobile/README.md](mobile/README.md).
 - 🔴 **Looks the part.** A floating orb on your desktop and a full-screen sci-fi HUD. Prefer a face? Say *"humanoid mode"*.
 
 <div align="center">
