@@ -1,0 +1,95 @@
+{
+  "expo": {
+    "name": "Ultron",
+    "slug": "ultron",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#070203",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.openultron.mobile",
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        },
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.openultron.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#070203",
+        "foregroundImage": "./assets/android-icon-foreground.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "com.android.alarm.permission.SET_ALARM"
+      ],
+      "blockedPermissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Ultron listens when you tap the orb.",
+          "speechRecognitionPermission": "Your phone turns what you say into text."
+        }
+      ],
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true,
+            "extraProguardRules": "# The orb: expo-gl makes its view by reflection, and has no rule for it.\n-keep class expo.modules.gl.** { *; }"
+          }
+        }
+      ],
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "Ultron finds, adds and changes contacts when you ask it to. What it looks up goes to your AI model."
+        }
+      ],
+      [
+        "expo-calendar",
+        {
+          "calendarPermission": "Ultron reads and changes your calendar when you ask it to. What it reads goes to your AI model.",
+          "remindersPermission": false
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Ultron checks where you are when you ask about it.",
+          "locationAlwaysPermission": false,
+          "locationAlwaysAndWhenInUsePermission": false,
+          "motionUsagePermission": false,
+          "locationFullAccuracyPermission": false
+        }
+      ],
+      "expo-brightness",
+      [
+        "expo-notifications",
+        {
+          "color": "#ff2a1f"
+        }
+      ],
+      "expo-font",
+      "expo-asset",
+      "./plugins/short-windows-paths.js"
+    ]
+  }
+}
