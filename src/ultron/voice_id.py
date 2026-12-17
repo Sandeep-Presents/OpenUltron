@@ -74,14 +74,20 @@ SHA256 = "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068"
 
 
 def ensure_model() -> bool:
-    """Download the 26 MB model once (fixed URL, hash-checked). True if present."""
-    if MODEL.exists():
-        return True
+    """Ensure the cached model matches its pinned checksum, downloading if needed."""
     import hashlib
 
     import httpx
 
     try:
+        if MODEL.exists():
+            if hashlib.sha256(MODEL.read_bytes()).hexdigest() == SHA256:
+                return True
+            log.warning(
+                "Cached voice model didn't match its checksum; downloading again"
+            )
+            MODEL.unlink()
+
         DIR.mkdir(parents=True, exist_ok=True)
         tmp = MODEL.with_suffix(".part")
         r = httpx.get(URL, follow_redirects=True, timeout=120)

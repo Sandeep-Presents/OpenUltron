@@ -113,3 +113,44 @@ def test_voice_check_stops_reading_when_upload_exceeds_limit(monkeypatch):
         asyncio.run(ultron_brain.ultron_voice_check(OversizedRequest(), rate=8000))
 
     assert exc_info.value.status_code == 413
+
+
+def test_cached_model_is_replaced_when_checksum_is_invalid(tmp_path, monkeypatch):
+    import hashlib
+
+    payload = b"valid model bytes"
+    monkeypatch.setattr(voice_id, "DIR", tmp_path)
+    monkeypatch.setattr(voice_id, "MODEL", tmp_path / "model.onnx")
+    monkeypatch.setattr(voice_id, "SHA256", hashlib.sha256(payload).hexdigest())
+    voice_id.MODEL.write_bytes(b"corrupt cached model")
+
+    response = type(
+        "R",
+        (),
+        {"content": payload, "raise_for_status": lambda self: None},
+    )()
+    calls = []
+    monkeypatch.setattr("httpx.get", lambda *a, **k: calls.append((a, k)) or response)
+
+    assert voice_id.ensure_model()
+    assert voice_id.MODEL.read_bytes() == payload
+    assert len(calls) == 1
+    assert not voice_id.MODEL.with_suffix(".part").exists()
+
+
+def test_cached_model_with_valid_checksum_is_reused(tmp_path, monkeypatch):
+    import hashlib
+
+    payload = b"already verified model"
+    monkeypatch.setattr(voice_id, "DIR", tmp_path)
+    monkeypatch.setattr(voice_id, "MODEL", tmp_path / "model.onnx")
+    monkeypatch.setattr(voice_id, "SHA256", hashlib.sha256(payload).hexdigest())
+    voice_id.MODEL.write_bytes(payload)
+
+    def unexpected_download(*args, **kwargs):
+        raise AssertionError("A valid cached model should not be downloaded again")
+
+    monkeypatch.setattr("httpx.get", unexpected_download)
+
+    assert voice_id.ensure_model()
+    assert voice_id.MODEL.read_bytes() == payload
