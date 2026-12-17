@@ -1,0 +1,31 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.phonecare'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.phonecare"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+    consumerProguardFiles 'proguard-rules.pro'
+  }
+  buildFeatures {
+    aidl true
+  }
+}
+
+// Built by others, and too big for the repository. See scripts/get-wake.js.
+def wake = file('libs/sherpa-onnx.jar')
+if (!wake.exists()) throw new GradleException('The library for "Hey Ultron" is missing. Run this once in the mobile folder: npm run wake')
+
+dependencies {
+  implementation files(wake)
+  implementation 'com.facebook.react:react-android'
+  implementation 'dev.rikka.shizuku:api:13.1.5'
+  implementation 'dev.rikka.shizuku:provider:13.1.5'
+  testImplementation 'junit:junit:4.13.2'
+}
