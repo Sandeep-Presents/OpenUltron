@@ -7,7 +7,7 @@ Ultron includes a launchd property list (plist) for running the API server as a 
 Before installing the service, ensure that Ultron is installed and the `ultron` command is available at `/usr/local/bin/ultron`. If you installed via `uv` or `pip` with a different prefix, adjust the path in the plist accordingly.
 
 ```bash
-git clone https://github.com/codeWithNitish01/OpenUltron.git && cd Ultron && uv sync --extra server
+git clone https://github.com/codeWithNitish01/OpenUltron.git && cd OpenUltron && uv sync --extra server
 which ultron  # Verify the installation path
 ```
 

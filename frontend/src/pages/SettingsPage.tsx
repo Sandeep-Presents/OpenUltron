@@ -19,6 +19,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useAppStore, type ThemeMode } from '../lib/store';
+import { authHeaders } from '../lib/api';
 import { deviceTimeZone, listTimeZones, resolveTimeZone, utcOffsetLabel } from '../lib/timezone';
 import {
   checkHealth,
@@ -290,6 +291,18 @@ export function SettingsPage() {
   const settings = useAppStore((s) => s.settings);
   const timeZones = useMemo(listTimeZones, []);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const [avatar, setAvatar] = useState('orb');
+  useEffect(() => {
+    fetch('/v1/ultron/presence', { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d?.look && setAvatar(d.look))
+      .catch(() => {});
+  }, []);
+  const switchAvatar = (look: string) => {
+    setAvatar(look);
+    fetch(`/v1/ultron/sentinel?on=${look === 'humanoid'}`, { method: 'POST', headers: authHeaders() }).catch(() => {});
+    showSaved();
+  };
   const conversations = useAppStore((s) => s.conversations);
   const serverInfo = useAppStore((s) => s.serverInfo);
   const [healthy, setHealthy] = useState<boolean | null>(null);
@@ -480,6 +493,24 @@ export function SettingsPage() {
         <div className="flex flex-col gap-4">
           {/* Appearance */}
           <Section title="Appearance">
+            <SettingRow label="Ultron's look" description="The orb, or the humanoid 3D hologram (Sentinel mode). Shown in the Ultron window. You can also just say “change to humanoid” or “back to the orb”.">
+              <div className="flex gap-1 p-0.5 rounded-lg" style={{ background: 'var(--color-bg-secondary)' }}>
+                {[['orb', 'Orb'], ['humanoid', 'Humanoid']].map(([value, label]) => (
+                  <button
+                    key={value}
+                    onClick={() => switchAvatar(value)}
+                    className="px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer"
+                    style={{
+                      background: avatar === value ? 'var(--color-surface)' : 'transparent',
+                      color: avatar === value ? 'var(--color-text)' : 'var(--color-text-tertiary)',
+                      boxShadow: avatar === value ? 'var(--shadow-sm)' : 'none',
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </SettingRow>
             <SettingRow label="Theme" description="Choose how Ultron looks">
               <div className="flex gap-1 p-0.5 rounded-lg" style={{ background: 'var(--color-bg-secondary)' }}>
                 {themeOptions.map((opt) => {

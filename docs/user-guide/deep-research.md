@@ -8,7 +8,7 @@ A multi-hop research agent that searches across your indexed documents, cross-re
 
 ```bash
 git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd Ultron
+cd OpenUltron
 uv sync --extra dev
 ultron init --preset deep-research --force
 ```

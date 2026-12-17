@@ -15,7 +15,7 @@ ollama pull qwen3.5:4b
 
 ```bash
 git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd Ultron
+cd OpenUltron
 uv sync
 ultron init --preset chat-simple --force
 ```

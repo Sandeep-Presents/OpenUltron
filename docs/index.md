@@ -44,12 +44,14 @@ Ultron is that stack. It is a framework for local-first personal AI, built aroun
 
     ```bash
     git clone https://github.com/codeWithNitish01/OpenUltron.git
-    cd Ultron
+    cd OpenUltron
     ./scripts/quickstart.sh
     ```
 
     This installs dependencies, starts Ollama + a local model, launches the backend
     and frontend, and opens `http://localhost:5173` in your browser.
+
+    Also see the [PC Voice Assistant & Agent Setup](getting-started/voice-assistant.md) guide for a non-interactive setup path.
 
 === "Desktop App"
 
@@ -60,7 +62,7 @@ Ultron is that stack. It is a framework for local-first personal AI, built aroun
 
     ```bash
     git clone https://github.com/codeWithNitish01/OpenUltron.git
-    cd Ultron
+    cd OpenUltron
     ./scripts/quickstart.sh
     ```
 

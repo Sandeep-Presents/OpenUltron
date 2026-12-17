@@ -128,7 +128,7 @@ The quickest way to experience Ultron is the full chat UI running in your browse
 
 ```bash
 git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd Ultron
+cd OpenUltron
 ./scripts/quickstart.sh
 ```
 

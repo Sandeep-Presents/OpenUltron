@@ -10,6 +10,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+**Vision mode.** Press **Vision mode** (under the core or the eye in the top bar) or
+say "Ultron, vision mode", and your webcam fills the HUD. Show Ultron anything and
+ask: calories in your food, whether the chicken is cooked, how your makeup looks,
+what a product is and where it is cheapest. Each question sends one frame (never a
+video, never saved) to NVIDIA's free Nemotron VL model, with OpenRouter and your
+local model as backups, and the brain answers with its usual tools. When Ultron
+starts driving the PC (browser, apps, clicks), the camera shrinks to a small
+draggable window that stays on top, like a Teams call. Hand, face and body tracking
+(Google MediaPipe) is drawn over the video and runs on your PC in a sandboxed frame;
+hold up an open palm to make Ultron stop talking. "Exit vision mode" turns the
+camera off.
+
+**Phone pairing on the PC** (`src/ultron/phone_link.py`). Settings → Phone →
+**Pair my phone** makes a pairing key in `~/.openjarvis/phone.key`. Requests
+from off the PC are refused on every route unless they carry it, including ones
+relayed by `tailscale serve`. Pairing and unpairing work only on the PC itself.
+**Unpair all phones** locks every phone out at once.
+
+**Shared chat history** (`GET`/`POST /v1/ultron/history`). The PC and the phone
+both append each exchange to `~/.openjarvis/ultron_history.jsonl`, and the HUD
+opens where you left off. Each line has an id, so a retried upload is stored
+once.
+
+### Fixed
+
+- The HUD skipped speaking sentences written only in Hindi (Devanagari) script.
+
+## [1.1.0] - 2026-12-14 · Neural orb
+
+### Added
+
+**Neural orb (v3) in the voice HUD** — the core of Ultron's voice mode is now a
+live red dust cloud drawn with WebGL2 (`frontend/src/lib/neuralOrb.ts`). It
+kneads when idle, ripples with your voice, folds into curling sheets as it
+thinks (easy, normal, hard), locks into two counter-rotating rings while a
+tool runs, pulses its synapses as it speaks, flushes amber on the wake word and
+when a task is done, and loosens into glitching wisps on an error. It eases
+between states instead of snapping. Browsers without WebGL2 keep the classic
+filament web, and Settings → Core can switch back to it. The brain's
+`/v1/ultron/reply/stream` sends thinking-effort and tool-use status frames
+when the request sets `"events": true`; other callers get plain text as before.
+
 **Apple Foundation Models (AFM 3)** — a new in-process `afm` engine drives
 Apple's `apple-fm-sdk` directly, with no HTTP hop and no second process whose
 CPU draw would land inside the same energy measurement window. Install with
@@ -66,6 +108,20 @@ stack with `mss`/`Pillow` fallbacks on other platforms. Adds the
 (default `16384`).
 
 ### Fixed
+
+**Blank neural orb after the HUD re-rendered.** `NeuralOrb.dispose()` called
+`loseContext()` on the HUD canvas; a canvas keeps its first WebGL context, so
+the next orb on it (React StrictMode, an effect re-run) drew nothing. Only the
+throwaway probe canvas loses its context now.
+
+**Memory facts lost on Windows.** `LocalFactStore.list()` and `count()` read the
+JSONL file without the cross-process lock. On Windows an open read handle makes
+a writer's `os.replace()` raise `PermissionError`, so a concurrent `add()` lost
+its fact. Readers now take the same lock as writers.
+
+**Two tests that could not pass on Windows.** The notarization preflight tests
+ran WSL's `bash` and decoded its output as cp1252; the tool-timeout test's 3 s
+limit also counted a cold `import ultron`.
 
 **Apple Silicon energy was never measured, only modelled.**
 `telemetry/energy_apple.py` imported `AppleSiliconMonitor` from

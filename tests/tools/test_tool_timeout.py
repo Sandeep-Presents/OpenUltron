@@ -197,7 +197,9 @@ assert not result.success
             env=env,
             capture_output=True,
             text=True,
-            timeout=3,
+            # A leaked non-daemon worker hangs forever, so any finite limit catches it;
+            # 3 s also counted the cold `import ultron`, which takes >20 s on a busy PC.
+            timeout=60,
             check=False,
         )
         assert completed.returncode == 0, completed.stderr

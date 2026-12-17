@@ -183,3 +183,23 @@ def test_faster_whisper_supported_formats():
         assert "wav" in formats
         assert "mp3" in formats
         assert "webm" in formats
+
+
+def test_hotwords_reach_the_model_only_when_set(monkeypatch):
+    """ULTRON_STT_HOTWORDS is passed as hotwords; unset keeps today's call."""
+    mock_info = MagicMock(language="en", language_probability=0.9, duration=1.0)
+    mock_model = MagicMock()
+    mock_model.transcribe.return_value = ([], mock_info)
+    with patch("ultron.speech.faster_whisper.WhisperModel", return_value=mock_model):
+        from ultron.speech.faster_whisper import FasterWhisperBackend
+
+        backend = FasterWhisperBackend(model_size="base", device="cpu")
+        monkeypatch.delenv("ULTRON_STT_HOTWORDS", raising=False)
+        backend.transcribe(b"x")
+        assert "hotwords" not in mock_model.transcribe.call_args.kwargs
+        monkeypatch.setenv("ULTRON_STT_HOTWORDS", " OpenUltron, OmniRoute ")
+        backend.transcribe(b"x")
+        assert (
+            mock_model.transcribe.call_args.kwargs["hotwords"]
+            == "OpenUltron, OmniRoute"
+        )

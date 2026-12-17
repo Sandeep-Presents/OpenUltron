@@ -5,7 +5,7 @@ with context-augmented retrieval and citations.
 
 ## Requirements
 
-- Ultron installed (`git clone https://github.com/codeWithNitish01/OpenUltron.git && cd Ultron && uv sync` or `uv sync --extra dev`)
+- Ultron installed (`git clone https://github.com/codeWithNitish01/OpenUltron.git && cd OpenUltron && uv sync` or `uv sync --extra dev`)
 - An inference engine running (Ollama, cloud API, vLLM, etc.)
 - A memory backend available (SQLite is the built-in default)
 

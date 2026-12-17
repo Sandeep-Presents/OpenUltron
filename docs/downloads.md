@@ -17,7 +17,7 @@ processing happens on your local machine — the app connects to the backend you
 !!! info "Backend required"
     Start the backend before opening the desktop app. The quickstart script handles everything:
     ```bash
-    git clone https://github.com/codeWithNitish01/OpenUltron.git && cd Ultron
+    git clone https://github.com/codeWithNitish01/OpenUltron.git && cd OpenUltron
     ./scripts/quickstart.sh
     ```
 
@@ -71,7 +71,7 @@ The backend (Ollama, Python API server, inference) runs separately on your machi
 
 ```bash
 git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd Ultron/desktop
+cd OpenUltron/frontend
 npm install
 npm run tauri build
 ```
@@ -89,7 +89,7 @@ your machine and the frontend connects via `localhost`.
 
 ```bash
 git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd Ultron
+cd OpenUltron
 ./scripts/quickstart.sh
 ```
 
@@ -109,7 +109,7 @@ If you prefer to run each step yourself:
 
     ```bash
     git clone https://github.com/codeWithNitish01/OpenUltron.git
-    cd Ultron
+    cd OpenUltron
     uv sync --extra desktop
     cd frontend && npm install && cd ..
     ```
@@ -156,7 +156,7 @@ programmatically. Every feature is accessible from the terminal.
 
 ```bash
 git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd Ultron
+cd OpenUltron
 uv sync
 ```
 
@@ -204,7 +204,7 @@ For programmatic access, the `Ultron` class provides a high-level sync API.
 
 ```bash
 git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd Ultron
+cd OpenUltron
 uv sync
 ```
 

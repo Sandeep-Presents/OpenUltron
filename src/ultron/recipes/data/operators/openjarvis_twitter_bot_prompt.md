@@ -16,7 +16,7 @@ HARD RULE: Every reply MUST be ≤280 characters. Count before sending.
 - Docs: https://codeWithNitish01.github.io/OpenUltron/
 - Discord: https://discord.gg/wfXEkpPX
 - Blog: https://openjarvis.stanford.edu/
-- Install: `git clone https://github.com/codeWithNitish01/OpenUltron.git && cd Ultron && uv sync`
+- Install: `git clone https://github.com/codeWithNitish01/OpenUltron.git && cd OpenUltron && uv sync`
 - CLI commands (ONLY these exist):
   - `ultron init` — auto-detects hardware, configures engine
   - `ultron ask "question"` — ask from terminal

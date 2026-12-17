@@ -8,7 +8,7 @@ An orchestrator agent with code execution, file I/O, and shell access. It can wr
 
 ```bash
 git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd Ultron
+cd OpenUltron
 uv sync --extra dev
 ultron init --preset code-assistant --force
 ```

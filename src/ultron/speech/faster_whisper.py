@@ -119,6 +119,8 @@ class FasterWhisperBackend(SpeechBackend):
                 kwargs = {}
                 if language:
                     kwargs["language"] = language
+                if hotwords := os.environ.get("ULTRON_STT_HOTWORDS", "").strip():
+                    kwargs["hotwords"] = hotwords  # names Whisper mishears
 
                 segments_iter, info = model.transcribe(tmp.name, **kwargs)
                 segments_list = list(segments_iter)

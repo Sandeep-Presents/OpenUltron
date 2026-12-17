@@ -5,7 +5,7 @@ web_search, and think tools to find and synthesize information from the web.
 
 ## Requirements
 
-- Ultron installed (`git clone https://github.com/codeWithNitish01/OpenUltron.git && cd Ultron && uv sync` or `uv sync --extra dev`)
+- Ultron installed (`git clone https://github.com/codeWithNitish01/OpenUltron.git && cd OpenUltron && uv sync` or `uv sync --extra dev`)
 - An inference engine running (Ollama, cloud API, vLLM, etc.)
 
 ## Usage

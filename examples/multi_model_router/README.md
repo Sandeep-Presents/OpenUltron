@@ -6,7 +6,7 @@ to larger models.
 
 ## Requirements
 
-- Ultron installed (`git clone https://github.com/codeWithNitish01/OpenUltron.git && cd Ultron && uv sync` or `uv sync --extra dev`)
+- Ultron installed (`git clone https://github.com/codeWithNitish01/OpenUltron.git && cd OpenUltron && uv sync` or `uv sync --extra dev`)
 - An inference engine running with multiple models available
 
 ## Usage

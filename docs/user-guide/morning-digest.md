@@ -8,7 +8,7 @@ A personalized daily briefing that collects data from your connected services, s
 
 ```bash
 git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd Ultron
+cd OpenUltron
 uv sync --extra dev
 ```
 

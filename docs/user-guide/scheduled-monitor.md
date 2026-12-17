@@ -8,7 +8,7 @@ A persistent operative agent that runs on a cron schedule, maintains state acros
 
 ```bash
 git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd Ultron
+cd OpenUltron
 uv sync --extra dev
 ultron init --preset scheduled-monitor --force
 ```

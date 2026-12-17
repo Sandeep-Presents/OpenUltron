@@ -32,10 +32,12 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 import numpy as np
 
+from ultron import voice_id
 from ultron.core.paths import get_config_dir
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -165,16 +167,23 @@ def _api_port() -> int:
     return _pick_port(8000, _is_ultron, "ULTRON_API_PORT")
 
 
+def _uses_local_omniroute() -> bool:
+    """False when OMNIROUTE_URL points elsewhere or ULTRON_PROVIDER skips OmniRoute."""
+    if os.environ.get("ULTRON_PROVIDER"):
+        return False
+    url = urlparse(os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128"))
+    return url.hostname in ("127.0.0.1", "localhost", "::1") and url.port == 20128
+
+
 def ensure_services() -> None:
     """Start OmniRoute and the Ultron server (hidden) unless already running."""
     global API, HUD, HUD_PORT
     out = open(HOME_DIR / "desktop-services.log", "ab")  # noqa: SIM115 -- lives as long as the children
     omni = Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
-    if not _port_open(20128) and not omni.exists():
-        # OmniRoute is an optional cloud gateway; without it Ultron runs on
-        # the engine in config.toml (e.g. local Ollama) instead of crashing.
-        log.info("OmniRoute is not installed (%s); skipping it", omni)
-    elif not _port_open(20128):
+    if _uses_local_omniroute() and not _port_open(20128) and not omni.exists():
+        # Configured but not installed: run on without it instead of crashing.
+        log.warning("OmniRoute is not installed (%s); skipping it", omni)
+    elif _uses_local_omniroute() and not _port_open(20128):
         log.info("Starting OmniRoute")
         _CHILDREN.append(
             subprocess.Popen(
@@ -195,21 +204,35 @@ def ensure_services() -> None:
             port,
             HUD_PORT,
         )
-    api_up = _port_open(port)
-    if not api_up or not _is_hud(HUD_PORT):  # API up but HUD down: start the HUD only
-        log.info("Starting Ultron %s", "HUD" if api_up else "server")
+    # The server runs straight from Ultron's own Python: `ultron gui` would start it
+    # through `uv`, which isn't installed everywhere ("uv is required"), so the HUD
+    # alone goes through `ultron gui --no-server`.
+    if not _port_open(port):
+        log.info("Starting Ultron server")
+        _CHILDREN.append(
+            subprocess.Popen(
+                [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-m", "ultron.cli"]
+                + ["serve", "--port", str(port)],
+                cwd=ROOT,
+                stdout=out,
+                stderr=out,
+                creationflags=NOWIN,
+            )
+        )
+    if not _is_hud(HUD_PORT):
+        log.info("Starting Ultron HUD")
         _CHILDREN.append(
             subprocess.Popen(
                 [
                     str(ROOT / ".venv" / "Scripts" / "ultron.exe"),
                     "gui",
                     "--no-browser",
+                    "--no-server",
                     "--api-port",
                     str(port),
                     "--frontend-port",
                     str(HUD_PORT),
-                ]
-                + (["--no-server"] if api_up else []),
+                ],
                 cwd=ROOT,
                 stdout=out,
                 stderr=out,
@@ -221,6 +244,26 @@ def ensure_services() -> None:
             return
         time.sleep(1)
     log.warning("Services did not come up in time")
+
+
+def stop_server() -> None:
+    """Stop Ultron's own server on its port (to load new code), whoever started it."""
+    import psutil
+
+    port = int(API.rsplit(":", 1)[1])
+    for c in psutil.net_connections("tcp"):
+        if c.laddr and c.laddr.port == port and c.status == "LISTEN" and c.pid:
+            try:
+                proc = psutil.Process(c.pid)
+                if "ultron.cli" in " ".join(proc.cmdline()):  # never another app's
+                    for parent in proc.parents():  # the venv launcher above it
+                        if "ultron.cli" in " ".join(parent.cmdline()):
+                            parent.terminate()
+                    for child in proc.children(recursive=True):  # e.g. a self-dev agent
+                        child.terminate()
+                    proc.terminate()
+            except psutil.Error:
+                pass
 
 
 def stop_services() -> None:
@@ -262,7 +305,42 @@ def autostart_on() -> bool:
         return False
 
 
+# -- presence ------------------------------------------------------------------------------
+
+
+def report_state(state: str) -> None:
+    """Tell the API our voice state, so the humanoid look in the Ultron window follows it."""
+
+    def post():
+        try:
+            httpx.post(f"{API}/v1/ultron/presence", json={"state": state}, timeout=2)
+        except Exception:
+            pass
+
+    threading.Thread(target=post, daemon=True).start()
+
+
 # -- voice out ------------------------------------------------------------------------
+
+# PortAudio is reset after a mic error; playback must not run while that happens.
+AUDIO_LOCK = threading.Lock()
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in re.findall(r"[a-z0-9']+", text.lower()) if len(w) > 2]
+
+
+def is_echo(heard: str, said: list[str]) -> bool:
+    """Most of what was heard is words Ultron just spoke."""
+    words, spoken = _words(heard), set(_words(" ".join(said)))
+    return len(words) >= 2 and sum(w in spoken for w in words) >= 0.7 * len(words)
+
+
+def is_barge_in(heard: str, said: list[str]) -> bool:
+    """The user talking over Ultron: 3+ real words, under 30% of them its own. Whisper
+    invents words from short noise ("I'm sorry, I'm sorry"), so two isn't enough."""
+    words, spoken = _words(heard), set(_words(" ".join(said)))
+    return len(words) >= 3 and sum(w in spoken for w in words) < 0.3 * len(words)
 
 
 class Mouth:
@@ -276,7 +354,11 @@ class Mouth:
         self.gen = 0
         self.busy = False
         self.last_spoke = 0.0
+        self.said: collections.deque = collections.deque(maxlen=8)  # (time, sentence)
         self._sapi = None
+        from ultron import ultron_voice
+
+        ultron_voice.warm()  # so the first reply isn't held up by scipy's import
         threading.Thread(target=self._synth, daemon=True, name="ultron-voice").start()
         threading.Thread(target=self._loop, daemon=True, name="ultron-mouth").start()
 
@@ -294,6 +376,10 @@ class Mouth:
                 self._sapi.Speak("", 3)  # SVSFlagsAsync | SVSFPurgeBeforeSpeak
             except Exception:
                 pass
+
+    def echo(self, heard: str) -> bool:
+        """True when the mic only caught Ultron's own recent words (the desktop mic has no echo cancelling)."""
+        return is_echo(heard, [t for at, t in self.said if time.time() - at < 20])
 
     @property
     def speaking(self) -> bool:
@@ -339,11 +425,13 @@ class Mouth:
             if gen != self.gen:
                 continue
             self.busy = True
+            self.said.append((time.time(), text))
             try:
                 if gen == self.gen:
                     if audio is not None:
-                        sd.play(*audio)
-                        sd.wait()
+                        with AUDIO_LOCK:
+                            sd.play(*audio)
+                            sd.wait()
                     else:
                         self._local(text, gen)
             except Exception:
@@ -408,7 +496,7 @@ class Brain:
                         break
                     full += delta
                     pending += delta
-                    while m := re.match(r"^([\s\S]*?[.!?…])(\s+)", pending):
+                    while m := re.match(r"^([\s\S]*?[.!?…।])(\s+)", pending):
                         self.mouth.say(_persona(m.group(1)))
                         pending = pending[m.end() :]
         except Exception as exc:
@@ -461,6 +549,11 @@ def list_mics() -> list[str]:
     ]
 
 
+# "Learn my voice" opens the voice setup in the window (recording there, never by ear:
+# by ear it learned Ultron's own prompts). The server answers it and "forget my voice".
+_LEARN = re.compile(r"\b(learn|train on|record|set up|remember) my voice\b", re.I)
+
+
 class Ears:
     def __init__(self, app: UltronApp):
         self.app = app
@@ -480,7 +573,7 @@ class Ears:
         return wake, stt
 
     @staticmethod
-    def is_wake(wake, audio: np.ndarray) -> bool:
+    def burst_text(wake, audio: np.ndarray) -> str:
         segs, _ = wake.transcribe(
             audio,
             language="en",
@@ -489,15 +582,15 @@ class Ears:
             without_timestamps=True,
         )
         heard = " ".join(seg.text for seg in segs)
-        hit = bool(_WAKE_ANY.search(heard))
-        log.info("Wake check: %r -> %s", heard.strip()[:80], "WAKE" if hit else "no")
-        return hit
+        log.info("Burst: %r", heard.strip()[:80])
+        return heard
 
     def run(self) -> None:
         import sounddevice as sd
 
         wake, stt = self._models()
         log.info("Ears ready")
+        voice_id.ensure_model()  # first start: fetch it now, for the voice setup
         while True:
             self.restart.clear()
             dev = pick_mic(self.app.s["mic"])
@@ -520,6 +613,14 @@ class Ears:
                 log.warning("Microphone error; retrying in 5 s", exc_info=True)
                 self.app.set_state("error")
                 time.sleep(5)
+                # A dead stream (device reset, sleep, a mic unplugged) leaves PortAudio in a bad
+                # state; reopening on top of it can corrupt memory and kill the app. Start it fresh.
+                try:
+                    with AUDIO_LOCK:
+                        sd._terminate()
+                        sd._initialize()
+                except Exception:
+                    log.warning("Audio reset failed", exc_info=True)
 
     def _loop(self, stream, wake, stt) -> None:
         s = self.app.s
@@ -539,8 +640,10 @@ class Ears:
                 and time.time() - mouth.last_spoke < s["follow_up_s"]
                 and self.app.conversing
             )
-            # While Ultron talks its own voice reaches the mic, so only a much louder voice counts.
-            loud = level > max(noise * (6 if mouth.speaking else 3), 500)
+            # While Ultron talks (and for the room's echo just after) its own voice reaches the
+            # mic, so only a much louder voice counts.
+            echoing = mouth.speaking or time.time() - mouth.last_spoke < 0.6
+            loud = level > max(noise * (6 if echoing else 3), 500)
             if follow and loud:
                 self.app.set_state("hearing")
                 self._hear(stream, stt, [*pre, chunk], noise, wake_word=False)
@@ -567,10 +670,23 @@ class Ears:
                 )
                 frames = [*pre, *frames]
                 pre.clear()
-                if self.is_wake(wake, audio):
+                heard = self.burst_text(wake, audio)
+                if _WAKE_ANY.search(heard) and voice_id.is_owner(audio):
                     mouth.stop()
                     self.app.set_state("hearing")
                     self._hear(stream, stt, frames, noise, wake_word=True)
+                elif (
+                    mouth.speaking
+                    and is_barge_in(
+                        heard, [t for at, t in mouth.said if time.time() - at < 20]
+                    )
+                    and voice_id.is_owner(audio)
+                ):
+                    # You talked over Ultron: stop and listen, no wake word needed.
+                    log.info("Barge-in")
+                    mouth.stop()
+                    self.app.set_state("hearing")
+                    self._hear(stream, stt, frames, noise, wake_word=False)
             else:
                 pre.append(chunk)
                 noise = noise * 0.98 + level * 0.02 if not mouth.speaking else noise
@@ -607,6 +723,7 @@ class Ears:
             beam_size=5,
             vad_filter=True,
             initial_prompt=_STT_HINTS,
+            hotwords=os.environ.get("ULTRON_STT_HOTWORDS", "").strip() or None,
         )
         text = " ".join(seg.text for seg in segs).strip()
         text = _WAKE_PREFIX.sub("", text).strip()
@@ -615,6 +732,14 @@ class Ears:
             if wake_word:
                 self.app.mouth.say("Yes, sir?")
                 self.app.conversing = True
+            return
+        if not voice_id.is_owner(audio):
+            log.info("Ignored: not the owner's voice")
+            return
+        if _LEARN.search(text):
+            open_hud()
+        if self.app.mouth.echo(text):
+            log.info("Ignored: Ultron's own voice")
             return
         if _STOP.match(text):
             self.app.mouth.stop()
@@ -641,8 +766,36 @@ EDGE = next(
 )
 
 
+def _hud_window() -> int:
+    """The open HUD app window (Edge, titled just "Ultron"), or 0."""
+    from ctypes import wintypes
+
+    user32, found = ctypes.windll.user32, []
+
+    def check(hwnd, _):
+        title, cls = ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(64)
+        user32.GetWindowTextW(hwnd, title, 64)
+        user32.GetClassNameW(hwnd, cls, 64)
+        if title.value == "Ultron" and cls.value == "Chrome_WidgetWin_1":
+            found.append(hwnd)
+        return True
+
+    proc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)(check)
+    user32.EnumWindows(proc, 0)
+    return found[0] if found else 0
+
+
 def open_hud() -> None:
-    """Open the HUD in its own app window (no tabs, no address bar) once the web server is up."""
+    """Open the HUD in its own app window (no tabs, no address bar) once the web server
+    is up, or bring the one already open to the front."""
+    if hwnd := _hud_window():
+        user32 = ctypes.windll.user32
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        # Windows only lets a background app raise a window right after a key press.
+        user32.keybd_event(0x12, 0, 0, 0)  # Alt down
+        user32.keybd_event(0x12, 0, 2, 0)  # Alt up
+        user32.SetForegroundWindow(hwnd)
+        return
 
     def go():
         # Wait for Ultron's own HUD. Another app (e.g. a different vite site) may hold
@@ -653,7 +806,9 @@ def open_hud() -> None:
             ports = [int(env)] if env.isdigit() else range(5173, 5183)
             port = next((p for p in ports if _is_hud(p)), None)
             if port:
-                url = f"http://localhost:{port}/ultron"
+                url = (
+                    f"http://localhost:{port}/ultron?app=1"  # app=1: the page can float
+                )
                 break
             time.sleep(1)
         if EDGE:  # fixed exe paths, arg lists, no shell (semgrep false positive)
@@ -667,130 +822,61 @@ def open_hud() -> None:
     threading.Thread(target=go, daemon=True, name="ultron-open-hud").start()
 
 
-_MESH: dict = {}
+_HUD_RECT: list[int] = []  # where the HUD window was before it floated
 
 
-def _mesh(shell: int = 260, inner: int = 80, links: int = 3):
-    """Nodes on and inside a sphere, each wired to its nearest neighbours (fixed seed)."""
-    if not _MESH:
-        rng = np.random.default_rng(7)
-        i = np.arange(shell)
-        y = 1 - i / (shell - 1) * 2
-        ring = np.sqrt(1 - y * y)
-        a = np.pi * (3 - np.sqrt(5)) * i
-        shell_pts = np.stack([np.cos(a) * ring, y, np.sin(a) * ring], 1) * rng.uniform(
-            0.72, 1.04, (shell, 1)
-        )
-        d = rng.normal(size=(inner, 3))
-        inner_pts = (
-            d
-            / np.linalg.norm(d, axis=1, keepdims=True)
-            * (0.08 + rng.random((inner, 1)) ** 0.7 * 0.6)
-        )
-        pts = np.concatenate([shell_pts, inner_pts]).astype(np.float32)
-        dist = ((pts[:, None] - pts[None]) ** 2).sum(-1)
-        np.fill_diagonal(dist, 9)
-        near = np.argsort(dist, 1)[:, :links]
-        edges = np.array(
-            sorted({(min(a, b), max(a, b)) for a, row in enumerate(near) for b in row})
-        )
-        _MESH.update(
-            pts=pts,
-            edges=edges,
-            seed=rng.random(len(pts)).astype(np.float32) * 6.283,
-            sparks=np.stack([rng.integers(0, len(edges), 40), rng.random(40)], 1),
-        )
-    return _MESH
+def float_hud(on: bool) -> None:
+    """Vision mode while Ultron works on the PC: shrink the HUD window to a small camera
+    that stays on top of every app (drag it by its title bar), then put it back."""
+    from ctypes import wintypes
+
+    user32, hwnd = ctypes.windll.user32, _hud_window()
+    if not hwnd or on == bool(_HUD_RECT):
+        return
+    flags = 0x0010 | 0x0040  # SWP_NOACTIVATE | SWP_SHOWWINDOW: never steal focus
+    pos = (
+        ctypes.WINFUNCTYPE(  # typed, so HWND_TOPMOST (-1) reaches Windows as a pointer
+            wintypes.BOOL,
+            wintypes.HWND,
+            wintypes.HWND,
+            *[ctypes.c_int] * 4,
+            wintypes.UINT,
+        )(("SetWindowPos", user32))
+    )
+    if on:
+        r = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(r))
+        _HUD_RECT[:] = [r.left, r.top, r.right - r.left, r.bottom - r.top]
+        user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE: un-maximize first
+        work = wintypes.RECT()
+        user32.SystemParametersInfoW(0x30, 0, ctypes.byref(work), 0)  # SPI_GETWORKAREA
+        k = user32.GetDpiForSystem() / 96
+        w, h = round(400 * k), round(290 * k)
+        x, y = work.right - w - round(16 * k), work.bottom - h - round(16 * k)
+        pos(hwnd, -1, x, y, w, h, flags)  # HWND_TOPMOST
+    else:
+        pos(hwnd, -2, *_HUD_RECT, flags)  # HWND_NOTOPMOST
+        _HUD_RECT.clear()
 
 
-def orb_frames(rgb, size: int = 96, n: int = 48, active: bool = False):
-    """Ultron's mind for the floating orb: a churning red web with synapses firing, on a dark glass disc.
+def orb_frames(state: str, size: int):
+    """The floating orb: loops rendered from the HUD's v3 neural orb (scripts/make_widget_orb.py)."""
+    from PIL import Image, ImageOps, ImageSequence
 
-    Same idea as the HUD's neuralSphere.ts, pre-rendered as a seamless loop (one full turn over n frames).
-    """
-    from PIL import Image, ImageChops, ImageDraw, ImageFilter
-
-    m = _mesh()
-    pts, edges, seed, sparks = m["pts"], m["edges"], m["seed"], m["sparks"]
-    big = size * 3
-    c = big / 2
-    col = np.array(rgb, np.float32)
-    hot = np.array([255, 200, 170], np.float32)
+    look = {"follow": "hearing", "starting": "idle", "paused": "idle"}.get(state, state)
     frames = []
-    for i in range(n):
-        th = (
-            2 * np.pi * i / n
-        )  # every motion below is a whole number of cycles per loop, so it loops cleanly
-        R = big * 0.30 * (1 + 0.10 * np.sin(th) + (0.06 if active else 0))
-        px, py, pz = pts[:, 0], pts[:, 1], pts[:, 2]
-        k = (
-            1
-            + 0.2 * np.sin(px * 5.2 + th) * np.cos(py * 4.1 - th)
-            + 0.13 * np.sin(pz * 6.3 + py * 2 + 2 * th)
-            + (0.08 * np.sin(4 * th + seed * 3) if active else 0)
-        )
-        sw = th + 0.7 * np.sin(th + py * 2.4)
-        x0, y0, z0 = px * k, py * k, pz * k
-        x1 = x0 * np.cos(sw) + z0 * np.sin(sw)
-        z1 = -x0 * np.sin(sw) + z0 * np.cos(sw)
-        y2 = y0 * np.cos(0.35) - z1 * np.sin(0.35)
-        z2 = y0 * np.sin(0.35) + z1 * np.cos(0.35)
-        p = 3.2 / (3.2 - z2)
-        X, Y = c + x1 * R * p, c + y2 * R * p
-        img = Image.new("RGB", (big, big), (0, 0, 0))
-        d = ImageDraw.Draw(img)
-        # far strands first, dim; near strands bright and warmer
-        order = np.argsort(z2[edges].mean(1))
-        for a, b in edges[order]:
-            depth = (z2[a] + z2[b]) / 4 + 0.5
-            bend = 0.3 * np.sin(seed[a] * 5 + seed[b] + th)
-            mx = (X[a] + X[b]) / 2 - (Y[b] - Y[a]) * bend
-            my = (Y[a] + Y[b]) / 2 + (X[b] - X[a]) * bend
-            u = np.linspace(0, 1, 5)
-            cx = (1 - u) ** 2 * X[a] + 2 * (1 - u) * u * mx + u**2 * X[b]
-            cy = (1 - u) ** 2 * Y[a] + 2 * (1 - u) * u * my + u**2 * Y[b]
-            shade = col * (0.25 + 0.6 * depth) + hot * 0.25 * depth**3
-            d.line(
-                list(zip(cx, cy)),
-                fill=tuple(np.clip(shade, 0, 255).astype(int)),
-                width=1,
-            )
-        # synapses: currents running along strands (more and faster while Ultron is busy)
-        count = 40 if active else 14
-        for e, off in sparks[:count]:
-            a, b = edges[int(e)]
-            u = (off + i / n * (3 if active else 1)) % 1
-            t0 = max(0.0, u - 0.6)
-            d.line(
-                [
-                    (X[a] + (X[b] - X[a]) * t0, Y[a] + (Y[b] - Y[a]) * t0),
-                    (X[a] + (X[b] - X[a]) * u, Y[a] + (Y[b] - Y[a]) * u),
-                ],
-                fill=(255, 170, 140),
-                width=2,
-            )
-            hx, hy = X[a] + (X[b] - X[a]) * u, Y[a] + (Y[b] - Y[a]) * u
-            d.ellipse((hx - 2.5, hy - 2.5, hx + 2.5, hy + 2.5), fill=(255, 240, 230))
-        # bloom + white-hot core
-        glow = img.filter(ImageFilter.GaussianBlur(big * 0.02))
-        img = ImageChops.add(ImageChops.add(img, glow), glow)
-        core = Image.new("RGB", (big, big), (0, 0, 0))
-        r = float(big * (0.07 + 0.015 * np.sin(2 * th) + (0.03 if active else 0)))
-        ImageDraw.Draw(core).ellipse((c - r, c - r, c + r, c + r), fill=(255, 230, 215))
-        img = ImageChops.add(img, core.filter(ImageFilter.GaussianBlur(r * 0.8)))
-        haze = Image.new("RGB", (big, big), (0, 0, 0))
-        hr = big * 0.4
-        ImageDraw.Draw(haze).ellipse(
-            (c - hr, c - hr, c + hr, c + hr), fill=tuple(int(v * 0.35) for v in rgb)
-        )
-        img = ImageChops.add(img, haze.filter(ImageFilter.GaussianBlur(big * 0.12)))
-        # No disc, no boundary: the mesh floats on full transparency. Alpha comes
-        # from the render's own brightness, so only the glowing web/synapses/core
-        # show and everything dark reads as empty space.
-        out = img.convert("RGBA")
-        alpha = img.convert("L").point(lambda v: 0 if v < 8 else min(255, int(v * 1.7)))
-        out.putalpha(alpha)
-        frames.append(out.resize((size, size), Image.LANCZOS))
+    with Image.open(Path(__file__).with_name("widget_orb") / f"{look}.webp") as im:
+        for f in ImageSequence.Iterator(im):
+            f = f.convert("RGBA").resize((size, size), Image.LANCZOS)
+            if state in (
+                "starting",
+                "paused",
+            ):  # grey while starting up or with the mic off
+                f = Image.merge(
+                    "RGBA",
+                    (*ImageOps.grayscale(f).convert("RGB").split(), f.getchannel("A")),
+                )
+            frames.append(f)
     return frames
 
 
@@ -873,13 +959,12 @@ class Widget:
                     "follow",
                     "error",
                 ):
-                    self.pil[st] = orb_frames(
-                        UltronApp.COLORS[st], self.SIZE, active=st in self.ACTIVE
-                    )
+                    self.pil[st] = orb_frames(st, self.SIZE)
             except Exception:
                 log.exception("Orb rendering failed")
 
         threading.Thread(target=render, daemon=True, name="ultron-orb").start()
+        self._pill_init(tk, sw)
         self.menu = tk.Menu(self.win, tearoff=0)
         self.menu.add_command(label="Open Ultron", command=open_hud)
         self.menu.add_command(label="Hide this widget", command=app.toggle_widget)
@@ -891,6 +976,52 @@ class Widget:
         ):
             self.canvas.bind(ev, fn)
         self._frame()
+
+    def _pill_init(self, tk, sw: int) -> None:  # noqa: ANN001
+        """Pilot mode's pill (drawn by pilot_pill): top centre, see-through to clicks."""
+        from ultron import pilot_pill
+
+        self.pill_k = self.SIZE / 96
+        w, h = round(pilot_pill.W * self.pill_k), round(pilot_pill.H * self.pill_k)
+        self.pill = tk.Toplevel(self.root)
+        self.pill.overrideredirect(True)
+        self.pill.attributes("-topmost", True, "-transparentcolor", self.KEY)
+        self.pill.configure(bg=self.KEY)
+        self.pill_label = tk.Label(self.pill, bg=self.KEY, bd=0, highlightthickness=0)
+        self.pill_label.pack()
+        self.pill.geometry(f"{w}x{h}+{(sw - w) // 2}+{round(10 * self.pill_k)}")
+        self.pill.withdraw()
+        self.pill_shown = False
+        self.pill_last: tuple = ()
+        self.pill.update_idletasks()
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetParent(self.pill.winfo_id())
+        ex = user32.GetWindowLongW(hwnd, -20)  # GWL_EXSTYLE: layered, click-through
+        user32.SetWindowLongW(hwnd, -20, ex | 0x80000 | 0x20)
+
+    def _pill_frame(self) -> None:
+        from PIL import ImageTk
+
+        from ultron import pilot_pill
+
+        status, info = self.app.pilot, self.app.pilot_info
+        if bool(status) != self.pill_shown:
+            (self.pill.deiconify if status else self.pill.withdraw)()
+            self.pill_shown = bool(status)
+        if not status:
+            return
+        working = pilot_pill.mood(status) == "busy" and status != "ready"
+        secs = (
+            time.time() - info["since"] if working and info["since"] else info["took"]
+        )
+        frame = (status, info["step"], round(secs, 1), self.tick if working else 0)
+        if frame == self.pill_last:  # idle: nothing moves, nothing to draw
+            return
+        self.pill_last = frame
+        self.pill.attributes("-topmost", True)
+        img = pilot_pill.render(status, info["step"], secs, self.tick, self.pill_k)
+        self.pill_img = ImageTk.PhotoImage(img)  # kept: Tk drops unreferenced images
+        self.pill_label.configure(image=self.pill_img)
 
     def _down(self, e):
         self.press = [e.x_root, e.y_root, self.win.winfo_x(), self.win.winfo_y(), False]
@@ -914,6 +1045,7 @@ class Widget:
         if self.app.done:
             self.root.destroy()
             return
+        self._pill_frame()
         state = self.app.state or "starting"
         visible = self.app.s.get("widget", True)
         if visible != self.shown:
@@ -968,11 +1100,14 @@ class UltronApp:
     }
 
     def __init__(self):
+        self.started = time.time()
         self.s = load_settings()
         self.mouth = Mouth(self.s)
         self.brain = Brain(self.mouth)
         self.ears = Ears(self)
         self.hud_listening = False
+        self.pilot = ""  # Pilot mode's status while it is on ("" = off)
+        self.pilot_info = {"step": 0, "since": 0.0, "took": 0.0}
         self.conversing = False
         self.state = ""
         self.icon = None
@@ -991,17 +1126,29 @@ class UltronApp:
         if state == self.state or self.icon is None:
             return
         self.state = state
+        report_state(state)
         self.icon.icon = self._image(self.COLORS[state])
         self.icon.title = self.TIPS[state]
 
     def _events(self) -> None:
         """Speak reminders / morning brief and pause while the HUD listens."""
+        vision = False
         while True:
             try:
                 d = httpx.get(
                     f"{API}/v1/ultron/events", params={"client": "desktop"}, timeout=5
                 ).json()
                 self.hud_listening = bool(d.get("hud_listening"))
+                vision = bool(d.get("vision_on"))
+                float_hud(vision and bool(d.get("vision_mini")))
+                self.pilot = (
+                    (d.get("pilot_status") or "ready") if d.get("pilot_on") else ""
+                )
+                self.pilot_info = {
+                    k: d.get(f"pilot_{k}") or 0 for k in ("step", "since", "took")
+                }
+                if d.get("restart_at", 0) > self.started:  # "Ultron, restart yourself"
+                    self._restart()
                 for ev in d.get("events", []):
                     if (
                         time.time() - ev.get("ts", 0) < 600
@@ -1011,7 +1158,28 @@ class UltronApp:
                             self.icon.notify(ev["text"][:250], "Ultron")
             except Exception:
                 pass
-            time.sleep(4)
+            # the float and Pilot's pill follow quickly
+            time.sleep(1 if vision or self.pilot else 2)
+
+    def _restart(self) -> None:
+        """Finish speaking, stop the services this app started, and exit: the watchdog
+        starts a fresh copy, which starts the server again on the current code.
+        ponytail: a server this app didn't start keeps running its old code."""
+        end = time.time() + 15
+        while self.mouth.speaking and time.time() < end:
+            time.sleep(0.2)
+        log.info("Restarting on request")
+        stop_services()
+        stop_server()
+        os._exit(3)  # nonzero: the watchdog restarts us
+
+    def _set_pilot(self, on: bool) -> None:
+        try:
+            r = httpx.post(f"{API}/v1/ultron/pilot", params={"on": on}, timeout=5)
+            self.pilot = ("ready" if r.json().get("on") else "") if r.is_success else ""
+            self.mouth.say(r.json().get("say", ""))
+        except Exception:
+            log.warning("Couldn't switch Pilot mode", exc_info=True)
 
     def _toggle(self, key: str):
         def fn(_icon, _item):
@@ -1066,7 +1234,18 @@ class UltronApp:
                 lambda *_: set_autostart(not autostart_on()),
                 checked=lambda _i: autostart_on(),
             ),
+            Item(
+                "Pilot mode (I drive the PC)",
+                lambda *_: self._set_pilot(not self.pilot),
+                checked=lambda _i: bool(self.pilot),
+            ),
             pystray.Menu.SEPARATOR,
+            Item(
+                "Support Ultron",
+                lambda *_: webbrowser.open(
+                    "https://github.com/codeWithNitish01/OpenUltron#support-ultron"
+                ),
+            ),
             Item("Quit Ultron", self.quit),
         )
 
@@ -1083,6 +1262,8 @@ class UltronApp:
     def _boot(self) -> None:
         self.set_state("starting")
         ensure_services()
+        # Online as soon as the brain answers; the voice models keep loading in the background.
+        self.set_state("idle")
         threading.Thread(target=self._events, daemon=True, name="ultron-events").start()
         threading.Thread(target=self.ears.run, daemon=True, name="ultron-ears").start()
         self.mouth.say("Ultron online.")
@@ -1101,6 +1282,29 @@ class UltronApp:
         Widget(self).run()
 
 
+def watchdog() -> None:
+    """Run the app in a child process and start it again if it crashes.
+
+    The audio and tray libraries are native code; a crash there (Windows heap corruption)
+    can't be caught in Python. Quit from the tray exits with 0 and ends this too.
+    """
+    args = [a for a in sys.argv[1:] if a != "--child"]
+    crashes: list[float] = []
+    while True:
+        rc = subprocess.call(
+            [sys.executable, "-m", "ultron.ultron_desktop", "--child", *args]
+        )
+        if rc == 0:
+            return
+        now = time.time()
+        crashes = [t for t in crashes if now - t < 300] + [now]
+        log.error("Ultron desktop exited with code %#x; restarting", rc & 0xFFFFFFFF)
+        if len(crashes) > 5:  # crashing over and over: stop instead of looping forever
+            log.error("Ultron desktop keeps crashing; giving up")
+            return
+        time.sleep(3)
+
+
 def main() -> None:
     HOME_DIR.mkdir(exist_ok=True)
     logging.basicConfig(
@@ -1109,6 +1313,9 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)  # no line per 4-second poll
+    if "--child" not in sys.argv:
+        watchdog()
+        return
     # One copy only (a second one would answer every question twice).
     ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\UltronDesktop")
     if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
@@ -1121,8 +1328,7 @@ def main() -> None:
     except Exception:
         pass
     load_env()
-    if "--open" in sys.argv:
-        open_hud()
+    open_hud()  # always show the window with the orb, also after a restart
     try:
         UltronApp().run()
     except Exception:

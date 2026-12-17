@@ -7,7 +7,7 @@ set -euo pipefail
 #
 # Usage:
 #   git clone https://github.com/codeWithNitish01/OpenUltron.git
-#   cd Ultron
+#   cd OpenUltron
 #   ./scripts/quickstart.sh
 # ──────────────────────────────────────────────────────────────────────
 

@@ -16,3 +16,16 @@ Paper: "OpenJarvis: Personal AI, On Personal Devices", arXiv:2605.17172.
 
 Open Ultron is an independent project and is not affiliated with or endorsed
 by the OpenJarvis authors or Stanford University.
+
+The humanoid look (frontend/public/sentinel) is built on the "Lee Perry-Smith"
+head scan by Lee Perry-Smith (Infinite Realities), licensed under Creative
+Commons Attribution 3.0 (https://creativecommons.org/licenses/by/3.0/), loaded
+from the three.js examples; it is reshaped into a featureless form.
+three.js is (c) the three.js authors, MIT License.
+
+Voice identification uses the WeSpeaker ResNet34 speaker model trained on
+VoxCeleb (https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM),
+by the WeSpeaker authors (https://github.com/wenet-e2e/wespeaker), licensed
+under Creative Commons Attribution 4.0
+(https://creativecommons.org/licenses/by/4.0/). It is downloaded at first run
+and used unmodified.

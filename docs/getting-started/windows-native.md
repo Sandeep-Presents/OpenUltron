@@ -134,5 +134,6 @@ systemd / launchd.
 
 ## See also
 
+- [PC Voice Assistant & Agent Setup](voice-assistant.md) — non-interactive setup for the orb, voice, and HUD.
 - [WSL2 install](wsl2.md) — the recommended Windows path.
 - [Full installer reference](install.md).

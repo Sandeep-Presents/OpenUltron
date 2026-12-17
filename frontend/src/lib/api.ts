@@ -102,7 +102,21 @@ export const authHeaders = (
   extra: Record<string, string> = {},
 ): Record<string, string> => {
   const key = getApiKey();
-  return key ? { ...extra, Authorization: `Bearer ${key}` } : { ...extra };
+  const h: Record<string, string> = key
+    ? { ...extra, Authorization: `Bearer ${key}` }
+    : { ...extra };
+  // Owner lock: prove this window is the owner's so owner-only actions run.
+  const owner =
+    typeof localStorage !== 'undefined' ? localStorage.getItem('ultron.owner') : '';
+  if (owner) h['X-Ultron-Owner'] = owner;
+  // Phone link (Android app only): lets the paired phone reach the PC (lib/phone.ts).
+  try {
+    const phone = JSON.parse(localStorage.getItem('ultron.phone') || '{}').key;
+    if (phone) h['X-Ultron-Phone'] = phone;
+  } catch {
+    /* no link saved */
+  }
+  return h;
 };
 
 // Centralized fetch for the local server: prepends getBase() and injects the

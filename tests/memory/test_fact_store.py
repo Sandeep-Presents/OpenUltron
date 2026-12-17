@@ -184,6 +184,31 @@ def test_concurrent_instances_do_not_lose_writes(tmp_path):
     assert final.count() == n_workers * n_per_worker
 
 
+def test_readers_do_not_make_concurrent_writes_fail(tmp_path):
+    """On Windows an unlocked read handle made a writer's os.replace() raise
+    PermissionError, so list()/count() running beside add() lost writes."""
+    path = tmp_path / "facts.jsonl"
+    errors: list[BaseException] = []
+
+    def worker(worker_id: int) -> None:
+        store = LocalFactStore(path)
+        try:
+            for j in range(15):
+                store.add(f"fact-{worker_id}-{j}")
+                store.count()
+                store.list()
+        except BaseException as exc:  # noqa: BLE001 -- surfaced by the assert below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert not errors
+    assert LocalFactStore(path).count() == 8 * 15
+
+
 def test_multiprocess_instances_do_not_lose_writes(tmp_path):
     """Separate spawned interpreters must serialize their update cycles."""
     path = tmp_path / "multiprocess-facts.jsonl"

@@ -5,7 +5,9 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import App from './App';
+import { UltronPage } from './pages/UltronPage';
 import { initApiBase } from './lib/api';
+import { onPhone } from './lib/phone';
 import { initAnalytics } from './lib/analytics';
 import './index.css';
 
@@ -38,7 +40,8 @@ initApiBase().finally(() => {
     <StrictMode>
       <ErrorBoundary>
         <BrowserRouter>
-          <App />
+          {/* The Android app is the Ultron HUD only: no desktop setup, dashboard or updater. */}
+          {onPhone() ? <UltronPage /> : <App />}
         </BrowserRouter>
       </ErrorBoundary>
     </StrictMode>,

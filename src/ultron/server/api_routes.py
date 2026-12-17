@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import io
 import json
 import logging
 from pathlib import Path
@@ -1004,6 +1005,15 @@ async def transcribe_speech(request: Request):
 
     audio_bytes = await audio_file.read()
     language = form.get("language")
+
+    from ultron import voice_id
+
+    if voice_id.active():  # learned the owner's voice: ignore anyone else
+        from faster_whisper.audio import decode_audio
+
+        clip = await asyncio.to_thread(decode_audio, io.BytesIO(audio_bytes))
+        if not await asyncio.to_thread(voice_id.is_owner, clip):
+            return {"text": "", "ignored": "not the owner's voice"}
 
     # Detect format from filename
     filename = getattr(audio_file, "filename", "audio.wav")

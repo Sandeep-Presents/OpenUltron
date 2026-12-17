@@ -12,6 +12,7 @@ browser to leak data to an attacker's URL.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import time
 import webbrowser
@@ -20,6 +21,38 @@ from typing import Any
 from urllib.parse import quote_plus, urlparse
 
 import psutil
+
+# site -> when open_website last opened it. ponytail: time only; a tab closed
+# within 3 minutes is "still open" until then.
+_OPENED: dict[str, float] = {}
+
+
+def _running(app: str) -> int | None:
+    try:
+        from ultron.server.desktop_control import app_window
+    except Exception:  # not on Windows
+        return None
+    return app_window(app)
+
+
+def _switch_to_tab(site: str) -> bool:
+    try:
+        from ultron.server.desktop_control import switch_to_tab
+    except Exception:  # not on Windows
+        return False
+    return switch_to_tab(site)
+
+
+def _showing(site: str) -> bool:
+    """A window of the user's (not Ultron's) already shows this site, e.g. "GitHub - Edge"."""
+    try:
+        from ultron.server.desktop_control import _HWNDS, _find_hwnd
+    except Exception:  # not on Windows
+        return False
+    name = site.split(".")[0]
+    _HWNDS.pop(name, None)  # the tab may have changed since: look again
+    return len(name) > 2 and _find_hwnd(name, name) is not None
+
 
 TOOLS = [
     {
@@ -39,9 +72,9 @@ TOOLS = [
         "function": {
             "name": "open_website",
             "description": (
-                "Open a website in the USER'S OWN everyday browser just for them to look at, or search Google when given plain words. "
-                "If the user says 'your browser'/'Ultron browser', or you will need to read, click, type or press keys "
-                "(like F12) on the site, use browser_open instead."
+                "Open a website in the USER'S OWN everyday browser (Edge/Chrome, where they are signed in), or search "
+                "Google when given plain words. To read or click on that page afterwards, use desktop_elements and "
+                "desktop_click with app 'Edge' (or 'Chrome'). Never call this again for a site already open."
             ),
             "parameters": {
                 "type": "object",
@@ -257,7 +290,18 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     """Run a tool. Returns a result, or {"confirm": text, "action": ..., "args": ...}."""
     if name == "open_app":
         target = str(args.get("name", "")).strip()
-        key = target.lower()
+        # "the Edge browser", "Calculator app" -> "edge", "calculator"
+        key = re.sub(
+            r"^(the|my)\s+|\s+(browser|app|application|program)$", "", target.lower()
+        ).strip()
+        # Already open? Bring it forward rather than start one more copy each time.
+        if not re.search(r"\bnew\b|\banother\b", said, re.I) and (
+            hwnd := _running(key)
+        ):
+            from ultron.server.desktop_control import focus
+
+            focus(hwnd)
+            return f"{target} was already open; I brought it to the front."
         if key in _ALIASES:
             os.startfile(_ALIASES[key])  # noqa: S606 -- fixed allow-list target
             return f"Opened {target}."
@@ -281,8 +325,20 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if urlparse(url).scheme not in ("http", "https") or not host:
             return "That isn't a web address I can open."
         base = host.removeprefix("www.")
+        # The site in a tab already (any browser window): switch to it, no new tab.
+        # Only for the bare site: "github.com/x/y" may be another page of it.
+        if urlparse(url).path in ("", "/") and _switch_to_tab(base):
+            return f"{host} was already open; I switched to its tab."
+        if time.monotonic() - _OPENED.get(base, -1e9) < 180 or _showing(
+            base
+        ):  # no duplicate tabs
+            return (
+                f"{host} is already open in the user's browser. Use desktop_elements and "
+                "desktop_click with app 'Edge' to read or click on it."
+            )
         if base.split(".")[0] in said.lower() or base in said.lower():
             webbrowser.open(url)
+            _OPENED[base] = time.monotonic()
             return f"Opened {host}."
         # Not named by the user: could be injected (data exfiltration via URL).
         return {

@@ -238,7 +238,9 @@ class LocalFactStore(FactStore):
         )
         self._max_facts = max_facts
         self._lock = threading.Lock()
-        self._facts: List[Fact] = self._load()
+        # Every public method reloads from disk first, so construction reads nothing
+        # (and never waits on another process's lock).
+        self._facts: List[Fact] = []
 
     # -- persistence --------------------------------------------------------
 
@@ -312,6 +314,19 @@ class LocalFactStore(FactStore):
         """Refresh in-memory facts from disk while holding ``self._lock``."""
         self._facts = self._load()
 
+    def _load_shared(self) -> List[Fact]:
+        """Read under the cross-process lock too, not just writes.
+
+        On Windows an open read handle makes a writer's ``os.replace()`` fail
+        with PermissionError, so an unlocked reader (``list``, ``count``, a
+        new instance) loses another instance's write. A missing file needs no
+        lock, and skipping it keeps reads from creating files.
+        """
+        if not self._path.exists():
+            return []
+        with _cross_process_lock(self._lock_path()):
+            return self._load()
+
     # -- FactStore API ------------------------------------------------------
 
     def add(self, text: str, source: str = "", trust: str = "") -> bool:
@@ -376,7 +391,7 @@ class LocalFactStore(FactStore):
 
     def list(self) -> List[Fact]:
         with self._lock:
-            self._sync_from_disk_locked()
+            self._facts = self._load_shared()
             return list(self._facts)
 
     def clear(self) -> int:
@@ -393,7 +408,7 @@ class LocalFactStore(FactStore):
 
     def count(self) -> int:
         with self._lock:
-            self._sync_from_disk_locked()
+            self._facts = self._load_shared()
             return len(self._facts)
 
     @property

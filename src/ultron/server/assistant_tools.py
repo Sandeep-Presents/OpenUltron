@@ -135,7 +135,9 @@ TOOLS = [
     _fn(
         "media_control",
         "Control music/video and volume: play_pause, next, previous, stop, mute, volume_up, "
-        "volume_down, or set_volume with level 0-100.",
+        "volume_down, or set_volume with level 0-100. play_pause also pauses or resumes a "
+        "video with sound in the user's browser (YouTube, a Facebook reel); a muted one "
+        "needs its Unmute clicked first.",
         {"action": _S, "level": _I},
         ["action"],
     ),
@@ -204,6 +206,43 @@ _HUD_LISTENING = {"at": 0.0}
 
 def push_event(kind: str, text: str) -> None:
     _EVENTS.append({"kind": kind, "text": text, "ts": time.time()})
+    remember_said(text)
+
+
+# Everything Ultron said lately, from any app (desktop, HUD). With two apps on, each
+# mic hears the other's voice; the server is the one place that knows all of it.
+_SAID: deque[tuple[float, str]] = deque(maxlen=40)
+
+
+def remember_said(text: str) -> None:
+    if text.strip():
+        _SAID.append((time.time(), text))
+
+
+def is_own_echo(heard: str) -> bool:
+    """Heard text that is Ultron's own words from the last 20 s coming back. An echo
+    repeats them in order, so a heard word counts only inside a run of 3+ words Ultron
+    also said in a row (first 4 letters is enough: recognizers mishear a little).
+    Echo = 4+ words, 70% in such runs. The user reusing a few of its words is not."""
+    h = re.findall(r"[a-z0-9']+", heard.lower())
+    p = re.findall(
+        r"[a-z0-9']+", " ".join(t for at, t in _SAID if time.time() - at < 20).lower()
+    )
+    if len(h) < 4:
+        return False
+
+    def same(a: str, b: str) -> bool:
+        return a == b or (len(a) >= 4 and b.startswith(a[:4]))
+
+    cut = [False] * len(h)
+    for i in range(len(h)):
+        for j in range(len(p)):
+            k = 0
+            while i + k < len(h) and j + k < len(p) and same(h[i + k], p[j + k]):
+                k += 1
+            if k >= 3:
+                cut[i : i + k] = [True] * k
+    return sum(cut) >= 0.7 * len(h)
 
 
 def pop_events() -> list[dict[str, Any]]:

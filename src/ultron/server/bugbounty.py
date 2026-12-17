@@ -183,8 +183,13 @@ def summary() -> dict[str, Any]:
     counts: dict[str, int] = {}
     for f in findings:
         counts[f.get("severity", "info")] = counts.get(f.get("severity", "info"), 0) + 1
+    try:  # a hunt touched in the last 12 hours is "on"; older ones stay quiet
+        age = time.time() - (_DIR / f"{_slug(data['program'])}.json").stat().st_mtime
+    except OSError:
+        age = 1e9
     return {
         "active": data["program"],
+        "recent": age < 12 * 3600,
         "in_scope": data.get("in_scope", []),
         "counts": counts,
         "findings": [

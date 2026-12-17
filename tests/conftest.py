@@ -379,3 +379,15 @@ def written_sidecar(sidecar_path: Path, sample_sidecar_payload: dict) -> Path:
     """A written mining sidecar JSON file; returns the path."""
     sidecar_path.write_text(json.dumps(sample_sidecar_payload))
     return sidecar_path
+
+
+@pytest.fixture(autouse=True)
+def _testclient_is_local():
+    """TestClient sends Host: testserver; treat it as this PC so the phone-pairing
+    guard only bites in tests that send a phone's Host on purpose. Not via
+    monkeypatch: some fixtures call monkeypatch.undo() mid-test."""
+    from ultron import phone_link
+
+    phone_link.LOCAL_HOSTS.add("testserver")
+    yield
+    phone_link.LOCAL_HOSTS.discard("testserver")
