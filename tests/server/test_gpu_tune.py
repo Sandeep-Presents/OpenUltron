@@ -131,11 +131,11 @@ def test_final_check_failure_restores_the_previous_settings(gpu, monkeypatch):
     def flaky(stop=None):
         calls["n"] += 1
         r = real(stop)
-        # Start (+100) and the +130 step pass;
+        # Warm-up, start (+100) and the +130 step (two runs each) pass;
         # every later run at +130 resets the driver.
         return (
             {"ok": False, "reason": "driver_reset", "avg_fps": None}
-            if gpu.s["core_mhz"] == 130 and calls["n"] > 2
+            if gpu.s["core_mhz"] == 130 and calls["n"] > 5
             else r
         )
 
@@ -415,3 +415,35 @@ def test_a_run_mostly_behind_other_windows_stops_and_restores(gpu, monkeypatch):
 def test_loading_without_a_window_does_not_count_as_behind(monkeypatch):
     monkeypatch.setattr(g, "_game_window", lambda: None)
     assert g._keep_game_in_front() is None
+
+
+def test_cold_first_run_is_not_the_start(gpu, monkeypatch):
+    real = gpu.bench
+
+    def cold(stop=None):
+        r = real(stop)
+        return {**r, "avg_fps": 10.0} if len(gpu.runs) == 1 else r
+
+    monkeypatch.setattr(g, "run_benchmark", cold)
+    g._tune("overclock", max_core_gain=30, core_step=30, power_step=5)
+    result = json.loads(g.RESULT.read_text(encoding="utf-8"))
+    assert result["before"]["avg_fps"] == 107  # warm-up thrown away
+    assert result["settings"]["core_offset_mhz"] == 130
+
+
+def test_a_gain_smaller_than_the_run_to_run_gap_is_not_kept(gpu, monkeypatch):
+    real = gpu.bench
+    seen = []
+
+    def noisy(stop=None):
+        r = real(stop)
+        seen.append(gpu.s["core_mhz"])
+        # The first +130 run is 10% slow: its pair spreads 10%, the gain is 1.4%.
+        if gpu.s["core_mhz"] == 130 and seen.count(130) == 1:
+            return {**r, "avg_fps": r["avg_fps"] * 0.9}
+        return r
+
+    monkeypatch.setattr(g, "run_benchmark", noisy)
+    g._tune("overclock", max_core_gain=30, core_step=30, power_step=5)
+    result = json.loads(g.RESULT.read_text(encoding="utf-8"))
+    assert result["settings"]["core_offset_mhz"] == 100

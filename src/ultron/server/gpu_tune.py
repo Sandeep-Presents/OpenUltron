@@ -718,6 +718,22 @@ def _bench(label: str) -> dict[str, Any]:
     return r
 
 
+def _measure(label: str) -> dict[str, Any]:
+    """Best of two runs, with their gap as "spread".
+
+    The same settings swing from 23 to 40 fps between runs (05:00 tune): one
+    slow run must not steer the tuning, and a gain smaller than the gap is noise.
+    """
+    a = _bench(label)
+    if not a["ok"]:
+        return a
+    b = _bench(f"{label} (bis)")
+    if not b["ok"] or not a["avg_fps"] or not b["avg_fps"]:
+        return b
+    lo, hi = sorted((a, b), key=lambda r: r["avg_fps"])
+    return {**hi, "spread": round(1 - lo["avg_fps"] / hi["avg_fps"], 3)}
+
+
 class _Abort(Exception):
     pass
 
@@ -744,13 +760,16 @@ def _tune(mode: str, max_core_gain: int, core_step: int, power_step: int) -> Non
     power = cur["power_limit"] if mode == "undervolt" else cur["power_range"][1]
     try:
         apply(core, mem, power)
-        ref = _bench(f"départ +{core} MHz")
+        # The first run after launch compiles shaders and loads (9.8 fps at 05:00,
+        # ~38 after): measured as the start, every later step looked like a gain.
+        _bench("chauffe (non comptée)")
+        ref = _measure(f"départ +{core} MHz")
         if not ref["ok"]:
             _log("les réglages actuels plantent : retour aux réglages d'usine")
             core, mem = 0, 0
             apply(core, mem, cur["power_default"])
             power = cur["power_default"]
-            ref = _bench("réglages d'usine")
+            ref = _measure("réglages d'usine")
             if not ref["ok"]:
                 raise _Abort("stock_unstable")
         baseline = dict(ref)
@@ -768,11 +787,12 @@ def _tune(mode: str, max_core_gain: int, core_step: int, power_step: int) -> Non
                     if c > cur["core_range"][1] or (core_crash and c >= core_crash):
                         break
                     apply(c, mem, power)
-                    r = _bench(f"cœur +{c} MHz")
+                    r = _measure(f"cœur +{c} MHz")
                     if not r["ok"]:
                         crashed, core_crash = True, c
                         break
-                    if _better(r, ref, 1.003):
+                    noise = max(r.get("spread", 0), ref.get("spread", 0))
+                    if _better(r, ref, 1.003 + noise):
                         best_core, ref, flat = c, r, 0
                     else:
                         flat += 1
@@ -785,7 +805,7 @@ def _tune(mode: str, max_core_gain: int, core_step: int, power_step: int) -> Non
                     if mem_crash and mm >= mem_crash:
                         break
                     apply(core, mm, power)
-                    r = _bench(f"mémoire +{mm} MHz")
+                    r = _measure(f"mémoire +{mm} MHz")
                     if not r["ok"]:
                         mem_crash = mm
                     if not r["ok"] or not _better(r, ref, 0.998):
@@ -805,7 +825,7 @@ def _tune(mode: str, max_core_gain: int, core_step: int, power_step: int) -> Non
                     power - power_step, cur["power_range"][0] - 1, -power_step
                 ):
                     apply(core, mem, pl)
-                    r = _bench(f"limite de puissance {pl} %")
+                    r = _measure(f"limite de puissance {pl} %")
                     if not r["ok"] or not _better(r, peak, 0.97):
                         break
                     # The next overclock pass must beat the run at these settings.
@@ -817,7 +837,7 @@ def _tune(mode: str, max_core_gain: int, core_step: int, power_step: int) -> Non
             if mode == "cycle":
                 _log(f"cycle {cycle} : +{core} MHz, mém. +{mem} MHz, {power} %")
         final = apply(core, mem, power)
-        check = _bench("vérification finale")
+        check = _measure("vérification finale")
         if not check["ok"]:
             raise _Abort("final_unstable")
         result = {
@@ -972,7 +992,7 @@ def start_tuning(
     return {
         "started": True,
         "mode": mode,
-        "note": "Runs Cyberpunk's benchmark about 8 to 15 times (30 to 60 minutes); "
+        "note": "Runs Cyberpunk's benchmark about 15 to 30 times (1 to 2 hours); "
         "the user should not use the PC meanwhile. Ultron announces the result.",
     }
 
@@ -1075,7 +1095,7 @@ TOOLS = [
             "description": (
                 "Automatically overclock and/or undervolt the graphics card with MSI Afterburner, testing "
                 "each step with Cyberpunk 2077's benchmark (crash or driver reset = unstable). Runs in "
-                "the background for 30-60 minutes and announces the result; the previous settings are "
+                "the background for 1-2 hours and announces the result; the previous settings are "
                 "restored if anything fails. Use when the user asks to overclock, undervolt or tune the GPU."
             ),
             "parameters": {
@@ -1137,12 +1157,12 @@ TOOLS = [
 NAMES = {t["function"]["name"] for t in TOOLS}
 
 _CONFIRM_FR = {
-    "gpu_autotune": "Je lance le réglage automatique du GPU avec le benchmark de Cyberpunk, environ 30 à 60 minutes. Je ferme les programmes de fond (fond animé, overlays, synchro ; pas Roblox ni Claude) et je les rouvre après. Je continue ?",
+    "gpu_autotune": "Je lance le réglage automatique du GPU avec le benchmark de Cyberpunk, environ 1 à 2 heures. Je ferme les programmes de fond (fond animé, overlays, synchro ; pas Roblox ni Claude) et je les rouvre après. Je continue ?",
     "gpu_set": "J'applique ces réglages à la carte graphique. Je continue ?",
     "gpu_benchmark": "Je lance le benchmark de Cyberpunk, deux à quatre minutes, en fermant les programmes de fond (pas Roblox ni Claude) le temps du test. Je continue ?",
 }
 _CONFIRM_EN = {
-    "gpu_autotune": "I'll auto-tune the GPU with Cyberpunk's benchmark, about 30 to 60 minutes. I'll close background apps (animated wallpaper, overlays, sync; not Roblox or Claude) and reopen them after. Go ahead?",
+    "gpu_autotune": "I'll auto-tune the GPU with Cyberpunk's benchmark, about 1 to 2 hours. I'll close background apps (animated wallpaper, overlays, sync; not Roblox or Claude) and reopen them after. Go ahead?",
     "gpu_set": "I'll apply these settings to the graphics card. Go ahead?",
     "gpu_benchmark": "I'll run Cyberpunk's benchmark, two to four minutes, closing background apps (not Roblox or Claude) during the test. Go ahead?",
 }
