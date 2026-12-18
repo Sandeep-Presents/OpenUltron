@@ -175,6 +175,23 @@ def _uses_local_omniroute() -> bool:
     return url.hostname in ("127.0.0.1", "localhost", "::1") and url.port == 20128
 
 
+def _wait_for_services(port: int) -> None:
+    """Wait until the Ultron API answers — and OmniRoute only when Ultron uses it.
+
+    OmniRoute is not started when ULTRON_PROVIDER is set or OMNIROUTE_URL points
+    elsewhere, so probing its port there never succeeds: the loop burned its
+    whole 180 s budget on refused connections (about 6 minutes on Windows, where
+    "localhost" is tried on both address families) while the mic stayed silent
+    and the API was already up (#82).
+    """
+    wait_omni = _uses_local_omniroute()
+    for _ in range(180):
+        if (not wait_omni or _port_open(20128)) and _port_open(port):
+            return
+        time.sleep(1)
+    log.warning("Services did not come up in time")
+
+
 def ensure_services() -> None:
     """Start OmniRoute and the Ultron server (hidden) unless already running."""
     global API, HUD, HUD_PORT
@@ -236,11 +253,7 @@ def ensure_services() -> None:
                 creationflags=NOWIN,
             )
         )
-    for _ in range(180):
-        if _port_open(20128) and _port_open(port):
-            return
-        time.sleep(1)
-    log.warning("Services did not come up in time")
+    _wait_for_services(port)
 
 
 def stop_server() -> None:
