@@ -1,0 +1,47 @@
+"""Linux paths of the desktop app: login autostart, one copy only, offline voice."""
+
+from __future__ import annotations
+
+import os
+import sys
+
+import pytest
+
+ultron_desktop = pytest.importorskip("ultron.ultron_desktop")
+pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux-only paths")
+
+
+def test_autostart_writes_and_removes_desktop_entry(monkeypatch, tmp_path):
+    entry = tmp_path / "autostart" / "ultron.desktop"
+    monkeypatch.setattr(ultron_desktop, "AUTOSTART", entry)
+    assert not ultron_desktop.autostart_on()
+    ultron_desktop.set_autostart(True)
+    assert ultron_desktop.autostart_on()
+    text = entry.read_text()
+    assert text.startswith("[Desktop Entry]")
+    assert f'Exec="{sys.executable}" -m ultron.ultron_desktop' in text
+    ultron_desktop.set_autostart(False)
+    assert not ultron_desktop.autostart_on()
+    ultron_desktop.set_autostart(False)  # already off: no error
+
+
+def test_second_copy_sees_the_lock(monkeypatch, tmp_path):
+    monkeypatch.setattr(ultron_desktop, "HOME_DIR", tmp_path)
+    monkeypatch.setattr(ultron_desktop, "_LOCK", [])
+    assert ultron_desktop.already_running() is False
+    assert ultron_desktop.already_running() is True  # flock is per open file
+    ultron_desktop._LOCK.pop().close()
+    assert ultron_desktop.already_running() is False
+    ultron_desktop._LOCK.pop().close()
+
+
+def test_offline_voice_sends_text_on_stdin(monkeypatch, tmp_path):
+    out = tmp_path / "said.txt"
+    fake = tmp_path / "espeak-ng"
+    fake.write_text(f"#!/bin/sh\ncat > {out}\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    mouth = ultron_desktop.Mouth.__new__(ultron_desktop.Mouth)
+    mouth.gen = 0
+    mouth._local("-v evil, hello", 0)
+    assert out.read_text() == "-v evil, hello"
