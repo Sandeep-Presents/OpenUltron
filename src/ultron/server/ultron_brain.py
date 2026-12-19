@@ -520,19 +520,22 @@ _STARTED = time.time()
 
 def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
     t = time.time()
+    clean_msgs = [m for m in messages if m.get("role") != "tool"]
     r = httpx.post(
-        f"{LOCAL_URL}/v1/chat/completions",
+        f"{LOCAL_URL}/api/chat",
         json={
             "model": LOCAL_MODEL,
-            "messages": [m for m in messages if m.get("role") != "tool"],
-            "max_tokens": 700,
+            "messages": clean_msgs,
+            "stream": False,
+            "think": False,
+            "options": {"num_predict": 200},
         },
-        timeout=120,
+        timeout=30,
     )
     r.raise_for_status()
+    data = r.json()
     _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
-    return r.json()["choices"][0]["message"]
-
+    return data.get("message") or {"role": "assistant", "content": ""}
 
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     """One non-streamed completion: cloud combo first, local model as backup."""
@@ -628,7 +631,7 @@ def _chat_stream(  # -> Generator[str, None, dict]
     except Exception as exc:
         if content or calls:
             raise
-        if model != CLOUD_MODEL:
+        if model != CLOUD_MODEL and "127.0.0.1:20128" not in str(url):
             logger.warning("Brain %s failed (%s); using %s", model, exc, CLOUD_MODEL)
             return (yield from _chat_stream(messages, own_browser, CLOUD_MODEL, effort))
         logger.warning(
