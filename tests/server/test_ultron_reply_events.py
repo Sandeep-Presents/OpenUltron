@@ -112,3 +112,37 @@ def _split(body: str, mark: str) -> tuple[str, list[dict]]:
         frames.append(json.loads(line))
         text.append(tail)
     return "".join(text), frames
+
+
+def test_route_reports_actionable_model_connection_errors(brain, monkeypatch):
+    import httpx
+
+    def fail_connect(*_a, **_k):
+        raise httpx.ConnectError("connection refused")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(brain, "reply_events", fail_connect)
+    res = _client().post(
+        "/v1/ultron/reply/stream", json={"messages": MSGS, "events": True}
+    )
+    text, frames = _split(res.text, brain.EVENT_MARK)
+    assert {"type": "error"} in frames
+    assert "OmniRoute or Ollama" in text
+
+    def fail_404(*_a, **_k):
+        req = httpx.Request("POST", "http://localhost:11434/v1/chat/completions")
+        resp = httpx.Response(404, request=req)
+        raise httpx.HTTPStatusError("not found", request=req, response=resp)
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(brain, "reply_events", fail_404)
+    res404 = _client().post("/v1/ultron/reply/stream", json={"messages": MSGS})
+    assert "ollama pull" in res404.text
+
+    def fail_generic(*_a, **_k):
+        raise RuntimeError("boom")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(brain, "reply_events", fail_generic)
+    res_err = _client().post("/v1/ultron/reply/stream", json={"messages": MSGS})
+    assert res_err.text.strip() == "Sorry, something went wrong there."
