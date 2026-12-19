@@ -124,6 +124,20 @@ _RISKY_CLICK = re.compile(
     r"delete|remove|transfer|confirm|accept|agree|sign out|log ?out|unsubscribe|withdraw|deposit)\b",
     re.I,
 )
+_SENSITIVE_FIELD = re.compile(
+    r"pass(word|code)|\bpin\b|otp|cvv|cvc|card.?number|credit.?card|"
+    r"social.?security|account.?number|routing.?number|secret|api.?key|private.?key|"
+    r"^(?:one[- ]?time )?(?:verification |security )?code$",
+    re.I,
+)
+_SENSITIVE_TEXT = re.compile(
+    r"(?:\b\d{4}[\s-]?){3}\d{1,4}\b|"
+    r"\b\d{3}-\d{2}-\d{4}\b",
+)
+_OTP_FIELD = re.compile(
+    r"^(?:one[- ]?time )?(?:verification |security )?code$|^otp$|^\bpin\b",
+    re.I,
+)
 _KEYS = {
     "enter",
     "tab",
@@ -323,6 +337,59 @@ def _locate(page: Any, text: str) -> Any:
     return None
 
 
+def _is_sensitive_web_control(loc: Any, field: str, text: str = "") -> bool:
+    """Inspect control semantics, not just its visible label."""
+    if _SENSITIVE_FIELD.search(field):
+        return True
+    try:
+        control_type = (loc.get_attribute("type") or "").lower()
+        autocomplete = (loc.get_attribute("autocomplete") or "").lower()
+        name = (loc.get_attribute("name") or "").lower()
+        identity = " ".join((control_type, autocomplete, name))
+    except Exception:
+        return bool(_SENSITIVE_FIELD.search(field))
+    if control_type == "password":
+        return True
+    if any(token in autocomplete for token in (
+        "password",
+        "one-time-code",
+        "cc-number",
+        "cc-csc",
+        "cc-exp",
+    )):
+        return True
+    if _SENSITIVE_FIELD.search(identity):
+        return True
+    if _SENSITIVE_TEXT.search(text):
+        return True
+    if _OTP_FIELD.search(field) and re.fullmatch(r"\s*\d{6}\s*", text):
+        return True
+    return False
+
+
+def _is_submit_control(loc: Any) -> bool:
+    """Require confirmation for semantic submit controls, regardless of label."""
+    try:
+        return bool(loc.evaluate(
+            """e => {
+              const tag = (e.tagName || '').toLowerCase();
+              const type = (e.getAttribute('type') || '').toLowerCase();
+              const role = (e.getAttribute('role') || '').toLowerCase();
+              const insideForm = !!e.closest('form');
+              const isControl = (
+                tag === 'button' ||
+                tag === 'input' ||
+                role === 'button'
+              );
+              const inlineHandler = (e.getAttribute('onclick') || '').toLowerCase();
+              const maySubmitInline = /(?:form\\s*\\.\\s*submit|submit\\s*\\()/i.test(inlineHandler);
+              return isControl && (insideForm || maySubmitInline);
+            }"""
+        ))
+    except Exception:
+        return False
+
+
 # -- tools ------------------------------------------------------------------------
 
 
@@ -369,24 +436,31 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         target = str(args.get("text", "")).strip()[:100]
         if not target:
             return "What should I click?"
-        if _RISKY_CLICK.search(target):
-            return {
-                "confirm": f"I'm about to click “{target}” in the Ultron browser. That may buy, send, submit or "
-                "change something. Say yes to click it, or cancel.",
-                "action": "browser_click",
-                "args": {"text": target},
-            }
-        return execute("browser_click", {"text": target})
+
+        def inspect_click(w: _Worker) -> Any:
+            loc = _locate(w._page(), target)
+            if loc is None:
+                return f"I couldn't find “{target}” on this page."
+            if _RISKY_CLICK.search(target) or _is_submit_control(loc):
+                return {
+                    "confirm": f"I'm about to click “{target}” in the Ultron browser. It may submit a form or "
+                    "change, send or buy something. Say yes to click it, or cancel.",
+                    "action": "browser_click",
+                    "args": {"text": target},
+                }
+            loc.click(timeout=10000)
+            w._page().wait_for_load_state("domcontentloaded", timeout=15000)
+            return f"Clicked “{target}”. Now on: {w._page().title()}."
+
+        return _w().call(inspect_click)
 
     if name == "browser_type":
         field, text = (
             str(args.get("field", "")).strip()[:100],
             str(args.get("text", ""))[:2000],
         )
-        if re.search(r"pass(word|code)|\bpin\b|otp|cvv|card number", field, re.I):
-            return "I don't type passwords, PINs, codes or card numbers. Please type that yourself in the Ultron browser."
 
-        def type_(w: _Worker) -> str:
+        def type_(w: _Worker) -> Any:
             page = w._page()
             pat = re.compile(re.escape(field), re.I)
             loc = None
@@ -402,13 +476,24 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                     break
             if loc is None:
                 return f"I couldn't find a field called {field} on this page."
-            if (loc.get_attribute("type") or "").lower() == "password" or re.search(
-                r"pass(word|code)|\bpin\b|otp|cvv", field, re.I
-            ):
-                return "I don't type passwords, PINs or codes. Please type that one yourself in the Ultron browser."
-            loc.fill(text)
+            if _is_sensitive_web_control(loc, field, text):
+                if (loc.get_attribute("type") or "").lower() == "password":
+                    return "That's a password field, so I won't type it. Please type it yourself in the Ultron browser."
+                return {
+                    "confirm": "I'm about to type sensitive content into this web page. "
+                    "It may include a security code, payment detail or account data. "
+                    "Say yes to type it, or cancel.",
+                    "action": "browser_type",
+                    "args": {"field": field, "text": text, "press_enter": bool(args.get("press_enter"))},
+                }
             if args.get("press_enter"):
-                loc.press("Enter")
+                return {
+                    "confirm": f"I'm about to type into “{field}” and press Enter, which may submit the form "
+                    "or send data to the page. Say yes to continue, or cancel.",
+                    "action": "browser_type",
+                    "args": {"field": field, "text": text, "press_enter": True},
+                }
+            loc.fill(text)
             return f"Typed into {field}."
 
         return _w().call(type_)
@@ -427,6 +512,13 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             "arrowleft": "ArrowLeft",
             "arrowright": "ArrowRight",
         }.get(key, key.capitalize())
+        if canon == "Enter":
+            return {
+                "confirm": "I'm about to press Enter in the Ultron browser. This may submit a form or send data. "
+                "Say yes to press Enter, or cancel.",
+                "action": "browser_key",
+                "args": {"key": canon},
+            }
         return _w().call(
             lambda w: (w._page().keyboard.press(canon), f"Pressed {canon}.")[1]
         )
@@ -447,6 +539,45 @@ def execute(action: str, args: dict[str, Any]) -> str:
             return f"Opened {page.title() or urlparse(args['url']).hostname} in the Ultron browser."
 
         return _w().call(go)
+
+    if action == "browser_type":
+
+        def type_confirmed(w: _Worker) -> str:
+            page = w._page()
+            field = str(args["field"])
+            pat = re.compile(re.escape(field), re.I)
+            loc = None
+            for cand in (
+                page.get_by_label(pat),
+                page.get_by_placeholder(pat),
+                page.get_by_role("textbox", name=pat),
+                page.get_by_role("searchbox", name=pat),
+                page.get_by_role("combobox", name=pat),
+            ):
+                if cand.count():
+                    loc = cand.first
+                    break
+            if loc is None:
+                return f"I couldn't find a field called {field} on this page."
+            if (loc.get_attribute("type") or "").lower() == "password":
+                return "That's a password field, so I won't type it."
+            loc.fill(str(args["text"])[:2000])
+            if args.get("press_enter"):
+                loc.press("Enter")
+            return f"Typed into {field}."
+
+        return _w().call(type_confirmed)
+
+    if action == "browser_key":
+        key = str(args.get("key", "")).strip()
+        if key != "Enter":
+            return "That browser key is not executable."
+
+        def press_confirmed(w: _Worker) -> str:
+            w._page().keyboard.press("Enter")
+            return "Pressed Enter."
+
+        return _w().call(press_confirmed)
 
     if action == "browser_click":
 

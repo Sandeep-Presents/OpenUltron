@@ -122,6 +122,44 @@ def test_browser_key_f12_routes_without_desktop_control(monkeypatch) -> None:
     fake_worker._page.assert_called_once_with(devtools=True)
 
 
+def test_browser_enter_and_sensitive_fields_require_confirmation(monkeypatch) -> None:
+    from ultron.server import browser_control
+
+    enter = browser_control.run("browser_key", {"key": "enter"}, "press enter")
+    assert enter["action"] == "browser_key"
+    assert "submit" in enter["confirm"].lower()
+
+    class SensitiveLocator:
+        def get_attribute(self, name):
+            return {
+                "type": "text",
+                "autocomplete": "cc-number",
+                "name": "payment",
+            }.get(name)
+
+    assert browser_control._is_sensitive_web_control(SensitiveLocator(), "Payment number")
+
+    submit = MagicMock()
+    submit.evaluate.return_value = True
+    assert browser_control._is_submit_control(submit)
+
+    class GenericLocator:
+        def get_attribute(self, name):
+            return None
+
+    generic = GenericLocator()
+    assert browser_control._is_sensitive_web_control(generic, "Code", "123456")
+    assert browser_control._is_sensitive_web_control(
+        generic, "Payment", "4111 1111 1111 1111"
+    )
+    assert browser_control._is_sensitive_web_control(
+        generic, "Identity", "123-45-6789"
+    )
+    assert not browser_control._is_sensitive_web_control(
+        generic, "Display name", "Jane Doe"
+    )
+
+
 def test_ultron_brain_can_disable_desktop_control_and_bugbounty(monkeypatch) -> None:
     """Env flags de-wire desktop_control and bugbounty."""
     from ultron.server import ultron_brain

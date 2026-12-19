@@ -131,7 +131,37 @@ _RISKY_KEYS = {
     "ctrl+shift+delete",
     "ctrl+alt+delete",
     "win+l",
+    "enter",
+    "return",
+    "ctrl+enter",
+    "alt+enter",
+    "shift+enter",
 }
+
+_SENSITIVE_FIELD = re.compile(
+    r"pass(word|code)|\bpin\b|otp|cvv|cvc|card.?number|credit.?card|"
+    r"social.?security|account.?number|routing.?number|secret|api.?key|private.?key",
+    re.I,
+)
+_SENSITIVE_TEXT = re.compile(
+    r"(?:\b\d{4}[\s-]?){3}\d{1,4}\b|"
+    r"\b\d{3}-\d{2}-\d{4}\b|"
+    r"\b\d{6}\b",
+)
+
+
+def _is_browser_app(app: str) -> bool:
+    return bool(re.search(r"\b(edge|chrome|chromium|brave|firefox|browser)\b", app, re.I))
+
+
+def _sensitive_desktop_field(field: str, ctrl: Any = None) -> bool:
+    if _SENSITIVE_FIELD.search(field):
+        return True
+    if ctrl is not None and getattr(ctrl, "password", False):
+        return True
+    if ctrl is not None and getattr(ctrl, "IsPassword", False):
+        return True
+    return False
 
 _VK = {
     "ctrl": 0x11,
@@ -861,10 +891,14 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 "right": bool(args.get("right")),
             }
             # A text box named "Post body" only takes typing; buttons and links act.
-            if ctrl.type not in _TEXT_BOXES and _RISKY.search(ctrl.name or target):
+            browser_control = _is_browser_app(app or getattr(win, "Name", ""))
+            if ctrl.type not in _TEXT_BOXES and (
+                _RISKY.search(ctrl.name or target)
+                or (browser_control and ctrl.type in {"Button", "Hyperlink", "Link", "MenuItem"})
+            ):
                 return {
-                    "confirm": f"I'm about to click “{ctrl.name}” in {win.Name}. That may delete, send, buy, install "
-                    "or change something. Say yes to click it, or cancel.",
+                    "confirm": f"I'm about to click “{ctrl.name}” in {win.Name}. This may submit a form or "
+                    "delete, send, buy, install or change something. Say yes to click it, or cancel.",
                     "action": "click",
                     "args": payload,
                 }
@@ -879,6 +913,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 str(args.get("text", ""))[:2000],
                 str(args.get("field", "") or "").strip(),
             )
+            ctrl = None
             if re.search(r"pass(word|code)|\bpin\b|otp|cvv|card number", field, re.I):
                 return "I don't type passwords, PINs, codes or card numbers. Please type that yourself."
             if args.get("id") is not None:
@@ -915,6 +950,24 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                     )
                     aim(el)
                     _glide(el.x, el.y)
+            if _sensitive_desktop_field(field, ctrl if field else focused) or (
+                _is_browser_app(app or getattr(win, "Name", ""))
+                and _SENSITIVE_TEXT.search(text)
+            ):
+                if getattr(focused, "IsPassword", False) or getattr(ctrl, "password", False):
+                    return "That's a password field, so I won't type into it. Please type it yourself."
+                return {
+                    "confirm": "I'm about to type sensitive content into a desktop app or web page. "
+                    "It may include a security code, payment detail or account data. "
+                    "Say yes to type it, or cancel.",
+                    "action": "type",
+                    "args": {
+                        "app": app,
+                        "field": field,
+                        "text": text,
+                        "id": args.get("id"),
+                    },
+                }
             type_text(text)
             return f"Typed into {field or win.Name}."
 
@@ -933,6 +986,34 @@ def execute(action: str, args: dict[str, Any]) -> str:
             return f"Pressed {args['keys']}" + (
                 f" in {win.Name}." if win is not None else "."
             )
+        if action == "type":
+            if win is None:
+                return "That window is gone."
+            field = str(args.get("field", "") or "")
+            ctrl = None
+            if args.get("id") is not None:
+                ctrl, why = _numbered(win, args["id"])
+                if ctrl is None:
+                    return why
+                field = ctrl.name
+            elif field:
+                ctrl = _find(win, field)
+            if field:
+                if ctrl is None:
+                    return f"I couldn't find a field called {field} in {win.Name}."
+                if ctrl.password:
+                    return "That's a password field, so I won't type into it."
+                if not focus(win.NativeWindowHandle):
+                    return f"Windows wouldn't let me focus {win.Name}."
+                aim(ctrl)
+                click_at(ctrl.x, ctrl.y)
+            elif not focus(win.NativeWindowHandle):
+                return f"Windows wouldn't let me focus {win.Name}."
+            focused = auto.GetFocusedControl()
+            if focused is not None and getattr(focused, "IsPassword", False):
+                return "The focused field is a password field, so I won't type into it."
+            type_text(str(args.get("text", ""))[:2000])
+            return f"Typed into {field or win.Name}."
         if action == "click":
             if win is None:
                 return "That window is gone."

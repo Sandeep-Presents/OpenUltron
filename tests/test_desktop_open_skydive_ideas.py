@@ -443,6 +443,14 @@ def test_a_text_box_named_post_is_typed_into_but_a_post_button_waits_for_yes(
     assert "confirm" in d.run("desktop_click", {"name": "Post"}, "")
 
 
+def test_desktop_enter_is_risky_and_sensitive_fields_are_detected():
+    assert "enter" in d._RISKY_KEYS
+    assert d._is_browser_app("Microsoft Edge")
+    assert d._is_browser_app("Mozilla Firefox")
+    assert d._sensitive_desktop_field("Card number")
+    assert d._SENSITIVE_TEXT.search("4111 1111 1111 1111")
+
+
 def test_the_active_window_is_never_ultrons_own():
     import ctypes
 

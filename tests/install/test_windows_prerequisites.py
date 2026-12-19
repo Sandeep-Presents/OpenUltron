@@ -32,15 +32,17 @@ if ($errors.Count) { throw ($errors | Out-String) }
 $definitions = $ast.FindAll({
     param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-        $node.Name -in @('Get-PythonCommand', 'Test-MsvcLinker')
+        $node.Name -in @('Get-PythonCommand', 'Test-MsvcLinker', 'Assert-PinnedSha256')
 }, $true)
 foreach ($definition in $definitions) { Invoke-Expression $definition.Extent.Text }
 
 $global:Probes = @()
 $global:VswhereArguments = @()
 $global:Installed = $false
+$global:HashDownloadPath = $null
 function Write-Warn2 { param($Message) }
 function Write-Info { param($Message) }
+function Write-Ok { param($Message) }
 function Write-Fail { param($Message) throw $Message }
 function Install-WithWinget {
     param($WingetId, $CommandName)
@@ -102,9 +104,18 @@ function Get-Item {
         VersionInfo=[pscustomobject]@{CompanyName=$company; OriginalFilename='LINK.EXE'}
     }
 }
+function Get-FileHash {
+    param($LiteralPath, $Algorithm)
+    $bytes = [IO.File]::ReadAllBytes($LiteralPath)
+    $hash = [Security.Cryptography.SHA256]::Create().ComputeHash($bytes)
+    [pscustomobject]@{Hash=(([BitConverter]::ToString($hash)).Replace('-',''))}
+}
 function Join-Path { param($Path, $ChildPath) 'Invoke-TestVswhere' }
 function Test-Path {
     param($LiteralPath, $PathType)
+    if ($LiteralPath -eq $global:HashDownloadPath) {
+        return $true
+    }
     if ($LiteralPath -eq 'Invoke-TestVswhere') {
         return $Case -in @('msvc-vswhere', 'vswhere-missing-linker')
     }
@@ -125,6 +136,29 @@ if ($Case -eq 'winget-shadowed-python') {
 } elseif ($Case -in $pythonCases) {
     $selected = Get-PythonCommand
     @{selected=$selected; probes=$global:Probes} | ConvertTo-Json -Compress
+} elseif ($Case -in @('hash-missing','hash-invalid','hash-mismatch','hash-match')) {
+    $path = [System.IO.Path]::GetTempFileName()
+    $global:HashDownloadPath = $path
+    [IO.File]::WriteAllText($path, 'verified-download')
+    if ($Case -eq 'hash-missing') {
+        [Environment]::SetEnvironmentVariable('OPENJARVIS_TEST_SHA256', $null)
+    } elseif ($Case -eq 'hash-invalid') {
+        [Environment]::SetEnvironmentVariable('OPENJARVIS_TEST_SHA256', 'not-a-hash')
+    } elseif ($Case -eq 'hash-mismatch') {
+        [Environment]::SetEnvironmentVariable('OPENJARVIS_TEST_SHA256', ('0' * 64))
+    } else {
+        $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+        [Environment]::SetEnvironmentVariable('OPENJARVIS_TEST_SHA256', $digest)
+    }
+    try {
+        Assert-PinnedSha256 -Path $path -EnvironmentVariable 'OPENJARVIS_TEST_SHA256' -Description 'test download'
+        @{verified=$true} | ConvertTo-Json -Compress
+    } catch {
+        @{verified=$false; message=$_.Exception.Message} | ConvertTo-Json -Compress
+    } finally {
+        Remove-Item $path -ErrorAction SilentlyContinue
+        [Environment]::SetEnvironmentVariable('OPENJARVIS_TEST_SHA256', $null)
+    }
 } else {
     $present = Test-MsvcLinker
     @{present=$present; arguments=$global:VswhereArguments} | ConvertTo-Json -Compress
@@ -141,6 +175,8 @@ def _run_case(tmp_path: Path, case: str) -> dict:
             "-NoLogo",
             "-NoProfile",
             "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
             "-File",
             str(script),
             "-Installer",
@@ -205,3 +241,34 @@ def test_vswhere_must_find_an_actual_linker_file(tmp_path):
     assert "-find" in result["arguments"]
     assert "Microsoft.VisualStudio.Component.VC.Tools.x86.x64" in result["arguments"]
     assert _run_case(tmp_path, "vswhere-missing-linker")["present"] is False
+
+
+def test_pinned_download_hash_must_be_present(tmp_path):
+    result = _run_case(tmp_path, "hash-missing")
+    assert result["verified"] is False
+    assert "no independently sourced pinned SHA-256" in result["message"]
+
+
+def test_pinned_download_hash_must_be_well_formatted(tmp_path):
+    result = _run_case(tmp_path, "hash-invalid")
+    assert result["verified"] is False
+    assert "64 hexadecimal" in result["message"]
+
+
+def test_pinned_download_hash_must_match(tmp_path):
+    result = _run_case(tmp_path, "hash-mismatch")
+    assert result["verified"] is False
+    assert "SHA-256 mismatch" in result["message"]
+
+
+def test_matching_pinned_download_hash_is_accepted(tmp_path):
+    result = _run_case(tmp_path, "hash-match")
+    assert result["verified"] is True, result
+
+
+def test_installer_uses_unique_download_dirs_and_reverifies_before_execution():
+    installer = _INSTALLER.read_text(encoding="utf-8")
+    assert '("OpenUltronUv-" + [guid]::NewGuid().ToString' in installer
+    assert '("OpenUltronOllama-" + [guid]::NewGuid().ToString' in installer
+    assert installer.count("Assert-PinnedSha256") == 5
+    assert installer.count("immediately before execution") == 2

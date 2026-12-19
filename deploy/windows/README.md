@@ -46,6 +46,28 @@ The available env vars: `OPENJARVIS_SKIP_SERVICE`, `OPENJARVIS_SERVICE`,
 `OPENJARVIS_FORCE`. If you need richer control, save the script first
 (`irm ... -OutFile install.ps1; .\install.ps1 -Force`).
 
+### Verified downloads
+
+The installer deliberately fails closed when it cannot verify downloaded
+executable code. Obtain the exact current SHA-256 values from an independent,
+trusted release channel, then set the matching environment variable before
+running the installer:
+
+```powershell
+$env:OPENJARVIS_UV_INSTALLER_SHA256 = '<trusted uv install.ps1 SHA-256>'
+$env:OPENJARVIS_OLLAMA_SHA256 = '<trusted OllamaSetup.exe SHA-256>'
+```
+
+- `OPENJARVIS_UV_INSTALLER_SHA256` verifies the uv PowerShell script downloaded
+  from `https://astral.sh/uv/install.ps1`.
+- `OPENJARVIS_OLLAMA_SHA256` verifies `OllamaSetup.exe` before it is executed.
+
+Repository facts do not include current release hashes or an Ollama Authenticode
+publisher identity, so this installer does not invent a value or add an
+unverified publisher allowlist. If a hash is absent or mismatched, the
+corresponding component is not downloaded or executed and the installer prints
+an actionable manual-install message.
+
 ## Manual scheduled-task setup
 
 If you skipped the prompt during install, you can register / inspect /

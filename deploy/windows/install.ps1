@@ -104,6 +104,30 @@ function Update-PathFromRegistry {
     $env:Path = [System.Environment]::ExpandEnvironmentVariables($combined)
 }
 
+function Assert-PinnedSha256 {
+    param(
+        [Parameter(Mandatory)][string] $Path,
+        [Parameter(Mandatory)][string] $EnvironmentVariable,
+        [Parameter(Mandatory)][string] $Description
+    )
+    $expected = [Environment]::GetEnvironmentVariable($EnvironmentVariable)
+    if (-not $expected) {
+        Write-Fail "Cannot safely install $Description because no independently sourced pinned SHA-256 was provided. Set the $EnvironmentVariable environment variable to the exact trusted SHA-256, then re-run. Alternatively install $Description manually and re-run."
+    }
+    $expected = $expected.Trim().ToLowerInvariant()
+    if ($expected -notmatch '^[0-9a-f]{64}$') {
+        Write-Fail "Cannot safely install ${Description}: $EnvironmentVariable must be exactly 64 hexadecimal characters."
+    }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        Write-Fail "Cannot safely install ${Description}: the downloaded file is missing."
+    }
+    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) {
+        Write-Fail "Cannot safely install ${Description}: SHA-256 mismatch (expected $expected, got $actual). The download was not executed."
+    }
+    Write-Ok "$Description SHA-256 verified."
+}
+
 # Bootstrap a tool by winget id. Returns the resolved command source on
 # success, $null on failure. Caller decides whether failure is fatal.
 function Install-WithWinget {
@@ -244,10 +268,19 @@ Write-Info "Checking uv..."
 $uvExe = (Get-Command uv -ErrorAction SilentlyContinue).Source
 if (-not $uvExe) {
     Write-Info "Installing uv via astral.sh/uv (official PowerShell installer)..."
+    $uvDownloadDir = Join-Path $env:TEMP ("OpenUltronUv-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $uvDownloadDir -Force | Out-Null
+    $uvScript = Join-Path $uvDownloadDir 'uv-install.ps1'
     try {
-        Invoke-RestMethod -Uri 'https://astral.sh/uv/install.ps1' -UseBasicParsing | Invoke-Expression
+        Invoke-WebRequest -Uri 'https://astral.sh/uv/install.ps1' -OutFile $uvScript -UseBasicParsing
+        Assert-PinnedSha256 -Path $uvScript -EnvironmentVariable 'OPENJARVIS_UV_INSTALLER_SHA256' -Description 'the uv installer'
+        Assert-PinnedSha256 -Path $uvScript -EnvironmentVariable 'OPENJARVIS_UV_INSTALLER_SHA256' -Description 'the uv installer immediately before execution'
+        & $uvScript
     } catch {
+        Remove-Item $uvDownloadDir -Recurse -Force -ErrorAction SilentlyContinue
         Write-Fail "uv install failed: $($_.Exception.Message)"
+    } finally {
+        Remove-Item $uvDownloadDir -Recurse -Force -ErrorAction SilentlyContinue
     }
     # The astral installer puts uv at %USERPROFILE%\.local\bin\uv.exe and
     # adds that dir to the User PATH. The current process's PATH isn't
@@ -399,7 +432,9 @@ Write-Info "Checking Ollama..."
 $ollamaExe = (Get-Command ollama -ErrorAction SilentlyContinue).Source
 if (-not $ollamaExe) {
     Write-Info "  Ollama not on PATH - downloading the official installer (~150 MB)..."
-    $ollamaSetup = Join-Path $env:TEMP 'OllamaSetup.exe'
+    $ollamaDownloadDir = Join-Path $env:TEMP ("OpenUltronOllama-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $ollamaDownloadDir -Force | Out-Null
+    $ollamaSetup = Join-Path $ollamaDownloadDir 'OllamaSetup.exe'
     # SilentlyContinue is load-bearing in PS 5.1: the default progress
     # bar renderer slows Invoke-WebRequest down 30x on large downloads
     # (a known PS5.1 issue), turning a 30s download into 15+ minutes.
@@ -410,19 +445,21 @@ if (-not $ollamaExe) {
             -Uri 'https://ollama.com/download/OllamaSetup.exe' `
             -OutFile $ollamaSetup `
             -UseBasicParsing
+        Assert-PinnedSha256 -Path $ollamaSetup -EnvironmentVariable 'OPENJARVIS_OLLAMA_SHA256' -Description 'the Ollama installer'
+        Assert-PinnedSha256 -Path $ollamaSetup -EnvironmentVariable 'OPENJARVIS_OLLAMA_SHA256' -Description 'the Ollama installer immediately before execution'
+        # OllamaSetup.exe is built with NSIS, whose silent-install flag is
+        # /S (uppercase). The Inno-Setup-style /silent would open the GUI
+        # and hang `Start-Process -Wait` indefinitely.
+        Write-Info "  Running OllamaSetup.exe /S (this can take a minute)..."
+        Start-Process -FilePath $ollamaSetup -ArgumentList '/S' -Wait
+        Remove-Item $ollamaDownloadDir -Recurse -Force -ErrorAction SilentlyContinue
     } catch {
-        Remove-Item $ollamaSetup -ErrorAction SilentlyContinue  # clean up partial download
+        Remove-Item $ollamaDownloadDir -Recurse -Force -ErrorAction SilentlyContinue  # clean up partial download
         $ProgressPreference = $prevProgress
         Write-Fail "Ollama download failed: $($_.Exception.Message)`nInstall manually from https://ollama.com, then re-run."
     } finally {
         $ProgressPreference = $prevProgress
     }
-    # OllamaSetup.exe is built with NSIS, whose silent-install flag is
-    # /S (uppercase). The Inno-Setup-style /silent would open the GUI
-    # and hang `Start-Process -Wait` indefinitely.
-    Write-Info "  Running OllamaSetup.exe /S (this can take a minute)..."
-    Start-Process -FilePath $ollamaSetup -ArgumentList '/S' -Wait
-    Remove-Item $ollamaSetup -ErrorAction SilentlyContinue
     Update-PathFromRegistry
     $ollamaExe = (Get-Command ollama -ErrorAction SilentlyContinue).Source
     if (-not $ollamaExe) {
