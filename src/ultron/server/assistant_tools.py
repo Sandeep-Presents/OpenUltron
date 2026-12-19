@@ -461,7 +461,8 @@ def read_screen(question: str) -> str:
                 {
                     "role": "user",
                     "content": (question or "Describe what is on this screen.")
-                    + " Answer briefly in plain English.",
+                    + " Answer briefly in plain English. A screenshot shows only what is on top:"
+                    " if what was asked about is not visible, say so plainly and never guess.",
                     "images": [base64.b64encode(buf.getvalue()).decode()],
                 }
             ],
@@ -739,9 +740,14 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     if name == "read_screen":
         if not _asked(
             said,
-            r"\b(screen|display|monitor|window|looking at|on my (pc|laptop|computer)|dekh|see this|what('s| is) this)\b",
+            r"\b(screen|display|monitor|window|looking at|on my (pc|laptop|computer)|dekh|see this|what('s| is) this)\b"
+            r"|on (my|the) (\w+ )?(browser|desktop)\b",
         ):
-            return "Only look at the screen when the user asks about their screen."
+            return (
+                "Only look at the screen when the user asks about their screen: nothing was "
+                "captured. Tell the user to ask about their screen or desktop; do not say the "
+                "tool is broken."
+            )
         # The local model's answer goes straight to the user; the cloud model never sees it.
         return {
             "final": read_screen(str(args.get("question", "")))

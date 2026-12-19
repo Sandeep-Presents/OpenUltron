@@ -35,6 +35,12 @@ once.
 
 ### Fixed
 
+- "What are you seeing on my desktop" and "what's on the Chrome browser" were
+  refused as not being about the screen, and Ultron then said its screen-reading
+  tool was not responding. Those phrasings now count as asking about the screen.
+- Screen reading no longer invents an answer for a window that is hidden behind
+  others: the screenshot only shows what is on top, and Ultron now says it cannot
+  see the window instead of guessing.
 - The HUD skipped speaking sentences written only in Hindi (Devanagari) script.
 
 ## [1.1.0] - 2026-12-14 · Neural orb
