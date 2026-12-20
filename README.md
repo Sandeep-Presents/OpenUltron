@@ -241,7 +241,7 @@ GEMINI_API_KEY=your-key
 | `nvidia` | `NVIDIA_API_KEY` | `nvidia/nemotron-3.5-lightning-30b-a3b` |
 | `custom` | `ULTRON_API_KEY`, plus `ULTRON_API_BASE=https://…/v1` | set `ULTRON_BRAIN_MODEL` |
 
-`custom` covers any other OpenAI-compatible service (Groq, Mistral, Together, LM Studio and so on). `ULTRON_BRAIN_MODEL=<model>` picks another model from your provider. If the provider fails, Ultron falls back to your local Ollama model. One provider at a time: for automatic failover between several, use OmniRoute.
+`custom` covers any other OpenAI-compatible service (Groq, Mistral, Together, LM Studio and so on). `ULTRON_BRAIN_MODEL=<model>` picks another model from your provider. If the provider fails, Ultron falls back to your local Ollama model. To try several in your own order, list them: `ULTRON_PROVIDER=claude,gemini,nvidia`. A provider without a key is skipped. When one fails it is left out for a while, depending on why (a refused key or a used-up quota for an hour, a missing model for six hours, a rate limit or server error for a minute or two), and the next one is asked. A reply is never continued by a second model: Ultron moves on only if nothing had arrived from the failed one. `ULTRON_BRAIN_MODEL` applies to the first provider; the others take `ULTRON_<NAME>_MODEL` (for example `ULTRON_GEMINI_MODEL`) or their default. OmniRoute combos remain the way to fail over between many models.
 
 ## 5. Your keys file
 
