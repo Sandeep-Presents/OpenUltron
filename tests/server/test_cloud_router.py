@@ -228,3 +228,7 @@ async def test_stream_local_sets_num_ctx_and_disables_thinking(monkeypatch):
     monkeypatch.setenv("ULTRON_NUM_CTX", "4096")
     _ = [chunk async for chunk in cloud_router.stream_local("qwen3.5:2b", [msg])]
     assert captured_payloads[1][2]["options"]["num_ctx"] == 4096
+
+    monkeypatch.setenv("ULTRON_NUM_CTX", "abc")
+    _ = [chunk async for chunk in cloud_router.stream_local("qwen3.5:2b", [msg])]
+    assert captured_payloads[2][2]["options"]["num_ctx"] == 8192

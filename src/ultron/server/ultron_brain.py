@@ -30,6 +30,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ultron.engine.openai_compat_engines import normalize_openai_base_url
+from ultron.server.cloud_router import _int_env
 from ultron.server.ultron_safety import log_action, recent_actions, redact
 
 logger = logging.getLogger(__name__)
@@ -536,13 +537,6 @@ _BRAIN: dict[str, Any] = {"model": "", "ms": 0}
 _STARTED = time.time()
 # Skip repeated connect waits on a dead local OmniRoute port for a short window.
 _OMNIROUTE_DOWN_UNTIL = 0.0
-
-
-def _int_env(name: str, default: int) -> int:
-    try:
-        return int(os.environ.get(name, str(default)))
-    except ValueError:
-        return default
 
 
 def _local_payload(messages: list[dict[str, Any]], *, stream: bool) -> dict[str, Any]:

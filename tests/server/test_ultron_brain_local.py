@@ -122,6 +122,7 @@ def test_chat_stream_streams_local_tokens_when_omniroute_unreachable(
         def iter_lines(self):
             yield json.dumps({"message": {"content": "Hello "}, "done": False})
             yield ""
+            yield "not-valid-json"
             yield json.dumps({"message": {"content": "world!"}, "done": True})
 
     @contextlib.contextmanager
@@ -149,6 +150,37 @@ def test_chat_stream_streams_local_tokens_when_omniroute_unreachable(
     assert chunks == ["Hello ", "world!"]
     assert reply == {"role": "assistant", "content": "Hello world!"}
     assert b._BRAIN["model"] == b.LOCAL_MODEL
+
+
+def test_local_stream_updates_brain_when_stream_ends_without_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _EmptyStreamResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_lines(self):
+            yield json.dumps({"done": True})
+
+    @contextlib.contextmanager
+    def fake_stream(
+        method: str,
+        url: str,
+        *,
+        json: dict[str, Any],
+        timeout: Any,
+        headers: dict[str, str] | None = None,
+    ):
+        assert url == f"{b.LOCAL_URL}/api/chat"
+        yield _EmptyStreamResp()
+
+    monkeypatch.setattr(b.httpx, "stream", fake_stream)
+    chunks, reply = _exhaust(b._local_stream([{"role": "user", "content": "hi"}]))
+
+    assert chunks == []
+    assert reply == {"role": "assistant", "content": ""}
+    assert b._BRAIN["model"] == b.LOCAL_MODEL
+    assert isinstance(b._BRAIN["ms"], int)
 
 
 def test_omniroute_cooldown_skips_repeat_connect_waits_and_clears_on_recovery(
