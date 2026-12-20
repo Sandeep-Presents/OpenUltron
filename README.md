@@ -144,7 +144,7 @@ Full write-up: [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md). Found a vulnera
 
 | | |
 |---|---|
-| OS | Windows 10/11 for the desktop orb, Pilot and most PC control (opening apps by name also works on macOS). The server, CLI and HUD also run on macOS/Linux. |
+| OS | Windows 10/11 for Pilot and most PC control (opening apps by name also works on macOS and Linux). The desktop orb runs on Windows and Linux. The server, CLI and HUD also run on macOS. |
 | Python | 3.11 – 3.13 |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | Python package manager |
 | [Node.js](https://nodejs.org) 22+ | HUD frontend + OmniRoute |
@@ -287,6 +287,15 @@ default_model = "ultron-free"
 
 or double-click **`Start Ultron.cmd`**. This starts OmniRoute and the Ultron server hidden, shows the tray icon and floating orb, and opens the HUD. Right-click the orb or tray icon for options (mute mic, private offline voice, quit).
 
+**Linux (desktop app with the orb):**
+
+```bash
+uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser --python 3.11
+.venv/bin/python -m ultron.ultron_desktop --open
+```
+
+Use Python 3.11 on Linux: the wake word's `tflite-runtime` has no Linux wheels for newer Pythons. The tray icon needs AppIndicator support (on Arch: `libayatana-appindicator`, on Ubuntu: `gir1.2-ayatanaappindicator3-0.1`) plus `uv pip install PyGObject`. Without it the app still runs, but the tray icon does not show on Wayland bars such as Waybar. Tk must be installed too (`tk` / `python3-tk`). Install `espeak-ng` for the private offline voice. The HUD opens in Edge, Chromium, Chrome or Brave if one is installed. Pilot and floating the HUD are Windows-only for now, and the orb shows on a dark square because Tk on Linux has no see-through colour.
+
 **Any OS (server + HUD in the browser):**
 
 ```bash
@@ -367,7 +376,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Most wanted: **Pilot on macOS/Linux**, m
 - [x] Pilot mode: Ultron drives your Windows PC
 - [ ] One-click Windows installer
 - [ ] Pilot on macOS and Linux
-- [ ] macOS + Linux desktop orb
+- [x] Linux desktop orb
+- [ ] macOS desktop orb
 - [ ] Custom wake words from the settings drawer
 - [ ] More free providers in the default OmniRoute combo
 

@@ -23,7 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / ".regress-baseline.txt"  # local only (.git/info/exclude)
 REPO = "codeWithNitish01/OpenUltron"
 API, HUD = "http://127.0.0.1:8001", "http://localhost:5174"
-PY = str(ROOT / ".venv" / "Scripts" / "python.exe")
+PY = str(
+    ROOT / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+)
 problems: list[str] = []
 
 

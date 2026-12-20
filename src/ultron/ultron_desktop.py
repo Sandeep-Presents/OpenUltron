@@ -1,8 +1,9 @@
 """Ultron desktop app: a tray icon that keeps Ultron running in the background
 and always listening for "Ultron".
 
-Run:  .venv\\Scripts\\pythonw.exe -m ultron.ultron_desktop
-(the tray menu can also make it start with Windows).
+Run:  .venv\\Scripts\\pythonw.exe -m ultron.ultron_desktop   (Windows)
+      .venv/bin/python -m ultron.ultron_desktop            (Linux)
+(the tray menu can also make it start at login).
 
 Privacy by design:
 - Microphone audio never leaves this PC. The wake word (openWakeWord) and
@@ -10,8 +11,8 @@ Privacy by design:
   after "Ultron" is sent, as text, to the Ultron server on 127.0.0.1.
 - After a reply Ultron listens for a follow-up for a few seconds only, so
   nearby conversation isn't transcribed and sent to the cloud.
-- "Private voice" in the tray speaks with the offline Windows voice, so reply
-  text isn't sent to Microsoft's online neural voice either.
+- "Private voice" in the tray speaks with the offline Windows voice (espeak-ng on
+  Linux), so reply text isn't sent to Microsoft's online neural voice either.
 - The mic pauses while the HUD page is listening (no double answers), and
   "Listening" in the tray turns it off completely.
 """
@@ -25,6 +26,7 @@ import logging
 import os
 import queue
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -51,6 +53,12 @@ SR = 16000
 CHUNK = 1280  # 80 ms, openWakeWord's frame size
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+IS_WIN = sys.platform == "win32"
+AUTOSTART = (
+    Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    / "autostart"
+    / "ultron.desktop"
+)  # Linux: the freedesktop login-autostart entry
 
 log = logging.getLogger("ultron.desktop")
 
@@ -175,22 +183,41 @@ def _uses_local_omniroute() -> bool:
     return url.hostname in ("127.0.0.1", "localhost", "::1") and url.port == 20128
 
 
+# Windows keeps its fixed venv paths; elsewhere the running interpreter is the venv's.
+_PY = [str(ROOT / ".venv" / "Scripts" / "python.exe")] if IS_WIN else [sys.executable]
+_ULTRON = (
+    [str(ROOT / ".venv" / "Scripts" / "ultron.exe")]
+    if IS_WIN
+    else [sys.executable, "-m", "ultron.cli"]
+)
+
+
+def _find_omniroute() -> Path | str | None:
+    """OmniRoute's launcher: the npm global .cmd on Windows, on PATH elsewhere."""
+    if IS_WIN:
+        return Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
+    return shutil.which("omniroute")
+
+
 def ensure_services() -> None:
     """Start OmniRoute and the Ultron server (hidden) unless already running."""
     global API, HUD, HUD_PORT
     out = open(HOME_DIR / "desktop-services.log", "ab")  # noqa: SIM115 -- lives as long as the children
     if _uses_local_omniroute() and not _port_open(20128):
-        omni = Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
-        log.info("Starting OmniRoute")
-        _CHILDREN.append(
-            subprocess.Popen(
-                [str(omni), "--no-open"],  # nosemgrep
-                cwd=Path.home(),
-                stdout=out,
-                stderr=out,
-                creationflags=NOWIN,
+        omni = _find_omniroute()
+        if omni:
+            log.info("Starting OmniRoute")
+            _CHILDREN.append(
+                subprocess.Popen(
+                    [str(omni), "--no-open"],  # nosemgrep
+                    cwd=Path.home(),
+                    stdout=out,
+                    stderr=out,
+                    creationflags=NOWIN,
+                )
             )
-        )
+        else:
+            log.warning("OmniRoute is not installed (npm install -g omniroute)")
     port = _api_port()
     API = f"http://127.0.0.1:{port}"
     HUD_PORT = _pick_port(5173, _is_hud, "ULTRON_HUD_PORT")
@@ -208,8 +235,7 @@ def ensure_services() -> None:
         log.info("Starting Ultron server")
         _CHILDREN.append(
             subprocess.Popen(
-                [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-m", "ultron.cli"]
-                + ["serve", "--port", str(port)],
+                [*_PY, "-m", "ultron.cli", "serve", "--port", str(port)],
                 cwd=ROOT,
                 stdout=out,
                 stderr=out,
@@ -221,7 +247,7 @@ def ensure_services() -> None:
         _CHILDREN.append(
             subprocess.Popen(
                 [
-                    str(ROOT / ".venv" / "Scripts" / "ultron.exe"),
+                    *_ULTRON,
                     "gui",
                     "--no-browser",
                     "--no-server",
@@ -276,6 +302,16 @@ def stop_services() -> None:
 
 
 def set_autostart(on: bool) -> None:
+    if not IS_WIN:
+        if on:
+            AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
+            AUTOSTART.write_text(
+                "[Desktop Entry]\nType=Application\nName=Ultron\n"
+                f'Exec="{sys.executable}" -m ultron.ultron_desktop\n'
+            )
+        else:
+            AUTOSTART.unlink(missing_ok=True)
+        return
     import winreg
 
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
@@ -292,6 +328,8 @@ def set_autostart(on: bool) -> None:
 
 
 def autostart_on() -> bool:
+    if not IS_WIN:
+        return AUTOSTART.is_file()
     import winreg
 
     try:
@@ -388,6 +426,21 @@ class Mouth:
         return ultron_voice.synth(text, self.s.get("voice") or None)
 
     def _local(self, text: str, gen: int) -> None:
+        if not IS_WIN:
+            espeak = shutil.which("espeak-ng") or shutil.which("espeak")
+            if not espeak:
+                log.warning("No offline voice: install espeak-ng")
+                return
+            # text on stdin, so a reply starting with "-" is never read as a flag
+            p = subprocess.Popen([espeak], stdin=subprocess.PIPE)
+            p.stdin.write(text.encode())
+            p.stdin.close()
+            while p.poll() is None:
+                if gen != self.gen:
+                    p.terminate()
+                    return
+                time.sleep(0.1)
+            return
         import comtypes.client
 
         if self._sapi is None:
@@ -413,10 +466,12 @@ class Mouth:
             self.ready.put((gen, text, audio))
 
     def _loop(self) -> None:
-        import comtypes
         import sounddevice as sd
 
-        comtypes.CoInitialize()
+        if IS_WIN:
+            import comtypes
+
+            comtypes.CoInitialize()
         while True:
             gen, text, audio = self.ready.get()
             if gen != self.gen:
@@ -510,10 +565,19 @@ class Brain:
 # -- ears ------------------------------------------------------------------------------------
 
 
+def _mic_api() -> int:
+    """The audio API whose mics are listed: MME on Windows, PortAudio's default elsewhere."""
+    import sounddevice as sd
+
+    if not IS_WIN:
+        return sd.default.hostapi
+    return next(i for i, h in enumerate(sd.query_hostapis()) if h["name"] == "MME")
+
+
 def pick_mic(wanted: str) -> int | None:
     import sounddevice as sd
 
-    mme = next(i for i, h in enumerate(sd.query_hostapis()) if h["name"] == "MME")
+    mme = _mic_api()
     mics = [
         (i, d["name"])
         for i, d in enumerate(sd.query_devices())
@@ -536,7 +600,7 @@ def pick_mic(wanted: str) -> int | None:
 def list_mics() -> list[str]:
     import sounddevice as sd
 
-    mme = next(i for i, h in enumerate(sd.query_hostapis()) if h["name"] == "MME")
+    mme = _mic_api()
     return [
         d["name"]
         for d in sd.query_devices()
@@ -748,23 +812,48 @@ class Ears:
 
 # -- HUD window + floating widget ------------------------------------------------------------------
 
-EDGE = next(
-    (
-        p
-        for p in (
-            Path(os.environ.get("ProgramFiles(x86)", ""))
-            / "Microsoft/Edge/Application/msedge.exe",
-            Path(os.environ.get("ProgramFiles", ""))
-            / "Microsoft/Edge/Application/msedge.exe",
-        )
-        if p.is_file()
-    ),
-    None,
-)
+
+def _find_browser() -> Path | None:
+    """Edge on Windows, else the first Chromium-family browser on PATH."""
+    return next(
+        (
+            p
+            for p in (
+                Path(os.environ.get("ProgramFiles(x86)", ""))
+                / "Microsoft/Edge/Application/msedge.exe",
+                Path(os.environ.get("ProgramFiles", ""))
+                / "Microsoft/Edge/Application/msedge.exe",
+            )
+            if p.is_file()
+        ),
+        None,
+    ) or next(  # Linux: any Chromium-family browser can open the HUD as an app window
+        (
+            Path(p)
+            for n in (
+                "microsoft-edge-stable",
+                "microsoft-edge",
+                "chromium",
+                "chromium-browser",
+                "google-chrome-stable",
+                "google-chrome",
+                "brave-browser",
+                "brave",
+            )
+            if not IS_WIN and (p := shutil.which(n))
+        ),
+        None,
+    )
+
+
+EDGE = _find_browser()
+_HUD_PROC: list[subprocess.Popen] = []  # Linux: the HUD's own browser instance
 
 
 def _hud_window() -> int:
     """The open HUD app window (Edge, titled just "Ultron"), or 0."""
+    if not IS_WIN:
+        return 0
     from ctypes import wintypes
 
     user32, found = ctypes.windll.user32, []
@@ -793,6 +882,9 @@ def open_hud() -> None:
         user32.keybd_event(0x12, 0, 2, 0)  # Alt up
         user32.SetForegroundWindow(hwnd)
         return
+    # shortcut: Linux can't raise the open HUD (Wayland forbids it), so it just stays put.
+    if _HUD_PROC and _HUD_PROC[0].poll() is None:
+        return
 
     def go():
         # Wait for Ultron's own HUD. Another app (e.g. a different vite site) may hold
@@ -809,10 +901,12 @@ def open_hud() -> None:
                 break
             time.sleep(1)
         if EDGE:  # fixed exe paths, arg lists, no shell (semgrep false positive)
-            subprocess.Popen(
-                [str(EDGE), f"--app={url}", "--window-size=1280,820"],  # nosemgrep
-                creationflags=NOWIN,
-            )
+            args = [str(EDGE), f"--app={url}", "--window-size=1280,820"]
+            if not IS_WIN:  # own profile = own process, so we can tell it is open
+                args.append(f"--user-data-dir={HOME_DIR / 'hud-browser'}")
+            _HUD_PROC[:] = [
+                subprocess.Popen(args, creationflags=NOWIN)  # nosemgrep
+            ]
         else:
             webbrowser.open(url)
 
@@ -825,6 +919,8 @@ _HUD_RECT: list[int] = []  # where the HUD window was before it floated
 def float_hud(on: bool) -> None:
     """Vision mode while Ultron works on the PC: shrink the HUD window to a small camera
     that stays on top of every app (drag it by its title bar), then put it back."""
+    if not IS_WIN:  # shortcut: Wayland can't pin or move another app's window
+        return
     from ctypes import wintypes
 
     user32, hwnd = ctypes.windll.user32, _hud_window()
@@ -891,7 +987,7 @@ def widget_label_font(size: int) -> tuple[str, int, str]:
 class Widget:
     """Small always-on-top orb: dim when idle, bright while you talk to Ultron. Click = open Ultron, drag = move."""
 
-    KEY = "#010203"  # this colour is see-through on Windows
+    KEY = "#010203"  # this colour is see-through on Windows (a dark square on Linux)
     ALPHA = {
         "idle": 0.9,
         "follow": 1.0,
@@ -909,16 +1005,19 @@ class Widget:
         import tkinter as tk
 
         self.app = app
-        self.SIZE = round(
-            96 * ctypes.windll.user32.GetDpiForSystem() / 96
-        )  # same look at any display scale
         self.root = tk.Tk()
         self.root.withdraw()
+        dpi = (
+            ctypes.windll.user32.GetDpiForSystem()
+            if IS_WIN
+            else self.root.winfo_fpixels("1i")
+        )
+        self.SIZE = round(96 * dpi / 96)  # same look at any display scale
         self.win = tk.Toplevel(self.root)
         self.win.overrideredirect(True)
-        self.win.attributes(
-            "-topmost", True, "-transparentcolor", self.KEY, "-alpha", 0.4
-        )
+        self.win.attributes("-topmost", True, "-alpha", 0.4)
+        if IS_WIN:  # Tk has no see-through colour on X11
+            self.win.attributes("-transparentcolor", self.KEY)
         self.win.configure(bg=self.KEY)
         self.LABEL_H = round(self.SIZE * 0.3)
         self.canvas = tk.Canvas(
@@ -943,8 +1042,11 @@ class Widget:
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         x, y = app.s.get("widget_pos") or (sw - self.SIZE - 24, sh - self.SIZE - 90)
         # keep it on screen, counting every monitor (the virtual desktop)
-        m = ctypes.windll.user32.GetSystemMetrics
-        vx, vy, vw, vh = m(76), m(77), m(78), m(79)
+        if IS_WIN:
+            m = ctypes.windll.user32.GetSystemMetrics
+            vx, vy, vw, vh = m(76), m(77), m(78), m(79)
+        else:  # the X screen already spans every monitor
+            vx, vy, vw, vh = 0, 0, sw, sh
         x, y = (
             min(max(vx, x), vx + vw - self.SIZE),
             min(max(vy, y), vy + vh - self.SIZE),
@@ -972,7 +1074,8 @@ class Widget:
                 log.exception("Orb rendering failed")
 
         threading.Thread(target=render, daemon=True, name="ultron-orb").start()
-        self._pill_init(tk, sw)
+        if IS_WIN:  # Pilot (and its pill) is Windows-only for now
+            self._pill_init(tk, sw)
         self.menu = tk.Menu(self.win, tearoff=0)
         self.menu.add_command(label="Open Ultron", command=open_hud)
         self.menu.add_command(label="Hide this widget", command=app.toggle_widget)
@@ -1053,7 +1156,8 @@ class Widget:
         if self.app.done:
             self.root.destroy()
             return
-        self._pill_frame()
+        if IS_WIN:
+            self._pill_frame()
         state = self.app.state or "starting"
         visible = self.app.s.get("widget", True)
         if visible != self.shown:
@@ -1238,7 +1342,7 @@ class UltronApp:
             ),
             Item("Microphone", pystray.Menu(*mics)),
             Item(
-                "Start with Windows",
+                "Start with Windows" if IS_WIN else "Start at login",
                 lambda *_: set_autostart(not autostart_on()),
                 checked=lambda _i: autostart_on(),
             ),
@@ -1313,6 +1417,26 @@ def watchdog() -> None:
         time.sleep(3)
 
 
+_LOCK: list = []  # Linux: the open lock file, held while the app runs
+
+
+def already_running() -> bool:
+    """True when another copy of the desktop app holds the lock."""
+    if IS_WIN:
+        ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\UltronDesktop")
+        return ctypes.windll.kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+    import fcntl
+
+    f = open(HOME_DIR / "desktop.lock", "w")  # noqa: SIM115 -- held until exit
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return True
+    _LOCK.append(f)
+    return False
+
+
 def main() -> None:
     HOME_DIR.mkdir(exist_ok=True)
     logging.basicConfig(
@@ -1325,8 +1449,7 @@ def main() -> None:
         watchdog()
         return
     # One copy only (a second one would answer every question twice).
-    ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\UltronDesktop")
-    if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+    if already_running():
         if "--open" in sys.argv:  # already running: the shortcut just opens the window
             open_hud()
             time.sleep(3)
