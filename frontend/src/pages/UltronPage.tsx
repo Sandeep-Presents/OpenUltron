@@ -8,6 +8,7 @@ import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
 import { isBargeIn, isPastEcho } from '../lib/echo';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, isOwnerBlob, type Verdict } from '../lib/voiceCheck';
 import { monthStats } from '../lib/supportStats';
+import { shouldAutoStartMic, transcriptStandbyHint } from '../lib/handsFree';
 import { useSupporter } from '../lib/early';
 import { checkKey, saveKey } from '../lib/license';
 import { NeuralOrb } from '../lib/neuralOrb';
@@ -66,6 +67,7 @@ type Settings = {
   replyStyle: 'short' | 'detailed';
   callMe: string;
   creator: string; // used only on this PC, never sent to the cloud model
+  autoListen: boolean; // start listening automatically without pressing Space
   wakeWord: boolean;
   sensitivity: number; // 1 (noisy room) .. 5 (quiet room)
   pauseMs: number; // silence that ends your sentence
@@ -85,6 +87,7 @@ const DEFAULTS: Settings = {
   replyStyle: 'short',
   callMe: 'sir',
   creator: '',
+  autoListen: false,
   wakeWord: false,
   sensitivity: 3,
   pauseMs: 1600,
@@ -1224,6 +1227,48 @@ export function UltronPage() {
     }
   }, [tour, interrupt, stopMic]);
 
+  // Hands-free mode: auto-start listening once per session (and after the tour closes),
+  // without overriding an explicit manual mute/stop later in the same session.
+  const autoListenAttemptedRef = useRef(false);
+  const toggleHandsFree = (next: boolean) => {
+    update({ autoListen: next });
+    if (!next) {
+      autoListenAttemptedRef.current = false;
+      if (streamRef.current || phoneEarsRef.current) stopMic();
+      return;
+    }
+    if (
+      shouldAutoStartMic({
+        autoListen: true,
+        tourOpen: tour !== null,
+        onPhone: onPhone(),
+        alreadyAttempted: false,
+        micActive: !!streamRef.current || phoneEarsRef.current,
+      })
+    ) {
+      autoListenAttemptedRef.current = true;
+      void startMic();
+    }
+  };
+  useEffect(() => {
+    if (!settings.autoListen) {
+      autoListenAttemptedRef.current = false;
+      return;
+    }
+    if (
+      shouldAutoStartMic({
+        autoListen: !!settings.autoListen,
+        tourOpen: tour !== null,
+        onPhone: onPhone(),
+        alreadyAttempted: autoListenAttemptedRef.current,
+        micActive: !!streamRef.current || phoneEarsRef.current,
+      })
+    ) {
+      autoListenAttemptedRef.current = true;
+      void startMic();
+    }
+  }, [settings.autoListen, tour, startMic]);
+
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000);
     if (typeof speechSynthesis === 'undefined') return () => clearInterval(id); // Android WebView
@@ -1470,7 +1515,7 @@ export function UltronPage() {
           </button>
           <div className="jv-body" inert={folded.log}>
           <div ref={logRef} className="jv-log-body" aria-live="polite">
-            {!log.some((l) => l.role !== 'system') && <p className="jv-hint">Press Space or tap the core, then speak. You can also type below.</p>}
+            {!log.some((l) => l.role !== 'system') && <p className="jv-hint">{transcriptStandbyHint(!!settings.autoListen, !!settings.wakeWord)}</p>}
             {log.map((l, i) => (l.role !== 'system' || isIgnoredNote(l.text)) && (
               <p key={i} className={`jv-line jv-${l.role}`}>
                 <b>{l.role === 'user' ? 'You' : l.role === 'ultron' ? 'Ultron' : 'System'}</b>
@@ -1501,6 +1546,16 @@ export function UltronPage() {
             {statusText}
           </div>
           <div className="jv-mode-pills">
+            {!onPhone() && (
+              <button
+                className={`jv-vis-pill ${settings.autoListen ? 'jv-on' : ''}`}
+                onClick={() => toggleHandsFree(!settings.autoListen)}
+                aria-pressed={!!settings.autoListen}
+                title="Hands-free mode: start listening automatically without pressing Space."
+              >
+                <Mic size={16} aria-hidden /> {settings.autoListen ? 'Hands-free on' : 'Hands-free'}
+              </button>
+            )}
             <button className={`jv-vis-pill ${vision ? 'jv-on' : ''}`} onClick={() => setVision((v) => !v)} aria-pressed={vision}>
               <Eye size={16} aria-hidden /> {vision ? 'Exit vision' : 'Vision mode'}
             </button>
@@ -1905,6 +1960,10 @@ export function UltronPage() {
               <input type="range" min="1" max="5" step="1" value={settings.sensitivity} onChange={(e) => update({ sensitivity: Number(e.target.value) })} />
             </label>
 
+            <label className="jv-check">
+              <input type="checkbox" checked={!!settings.autoListen} onChange={(e) => toggleHandsFree(e.target.checked)} />
+              Hands-free (start listening automatically without pressing Space)
+            </label>
             <label className="jv-check">
               <input type="checkbox" checked={settings.wakeWord} onChange={(e) => update({ wakeWord: e.target.checked })} />
               Say “Ultron” to start (follow-ups within 30 s don’t need it)
