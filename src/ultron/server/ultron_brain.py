@@ -29,6 +29,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from ultron import languages
 from ultron.engine.openai_compat_engines import normalize_openai_base_url
 from ultron.server.ultron_safety import log_action, recent_actions, redact
 
@@ -94,16 +95,15 @@ def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
 LOCAL_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
 LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
 
+# The yes and no words come from the language packs (src/ultron/languages).
 _YES = re.compile(
-    r"^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it| now)?|go ahead|confirm(ed)?|do it|"
+    rf"^\s*({languages.phrases('yes')})\b[\s.!,]*"
     # Up to two polite words, so "yes, please, Ultron" is long enough for Voice ID.
-    r"haan?|ha|ji|bhej( do|o)?|haan bhej( do)?)\b[\s.!,]*((please|sir|ultron)[\s.!,]*){0,2}$",
+    r"((please|sir|ultron)[\s.!,]*){0,2}$",
     re.I,
 )
-_NO = re.compile(r"^\s*(no|nope|nah|cancel|stop|don'?t|mat|nahi|rehne do)\b", re.I)
-_YES_AND = re.compile(
-    r"^\s*(yes|yeah|yep|ok(ay)?|sure|go ahead|haan?)\b[\s,.!]*(.*)$", re.I
-)
+_NO = re.compile(rf"^\s*({languages.phrases('no')})\b", re.I)
+_YES_AND = re.compile(rf"^\s*({languages.phrases('yes_and')})\b[\s,.!]*(.*)$", re.I)
 _YES_FILLER = set("the it that this please now app ultron sir and".split())
 _UNSURE = set("no not don dont cancel stop wait but instead keep".split())
 
