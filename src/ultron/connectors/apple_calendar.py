@@ -60,6 +60,11 @@ def _to_apple_ts(dt: datetime) -> float:
     return (dt - _APPLE_EPOCH).total_seconds()
 
 
+def _clock(dt: datetime) -> str:
+    """12-hour time without a leading zero, e.g. "9:05 AM", on every OS."""
+    return f"{dt.hour % 12 or 12}:{dt:%M %p}"
+
+
 def _open_db(path: Path) -> sqlite3.Connection | None:
     try:
         return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
@@ -101,9 +106,14 @@ ORDER BY ci.start_date ASC
 """
 )
 
-_EVENTS_WITH_OCCURRENCES_QUERY = (
-    _EVENT_COLUMNS
-    + """\
+
+def _build_events_with_occurrences_query(
+    master_start_expr: str,
+    occurrence_start_expr: str,
+) -> str:
+    return (
+        _EVENT_COLUMNS
+        + f"""\
 FROM CalendarItem ci
 JOIN Calendar c ON ci.calendar_id = c.ROWID
 WHERE ci.start_date BETWEEN ? AND ?
@@ -113,14 +123,14 @@ WHERE ci.start_date BETWEEN ? AND ?
       SELECT 1
       FROM OccurrenceCache master_oc
       WHERE master_oc.event_id = ci.ROWID
-        AND master_oc.occurrence_start_date = ci.start_date
+        AND {master_start_expr} = ci.start_date
   )
 UNION
 SELECT
     ci.ROWID,
     ci.summary,
     ci.description,
-    oc.occurrence_start_date AS start_date,
+    {occurrence_start_expr} AS start_date,
     oc.occurrence_end_date AS end_date,
     ci.all_day,
     ci.start_tz,
@@ -135,11 +145,25 @@ FROM OccurrenceCache oc
 JOIN CalendarItem ci ON oc.event_id = ci.ROWID
 JOIN Calendar c ON oc.calendar_id = c.ROWID
 WHERE oc.occurrence_end_date >= ?
-  AND oc.occurrence_start_date <= ?
+  AND {occurrence_start_expr} <= ?
   AND ci.summary IS NOT NULL
   AND ci.hidden = 0
 ORDER BY start_date ASC
 """
+    )
+
+
+_EVENTS_WITH_OCCURRENCES_QUERY = _build_events_with_occurrences_query(
+    "master_oc.occurrence_start_date",
+    "oc.occurrence_start_date",
+)
+_EVENTS_WITH_COALESCED_OCCURRENCES_QUERY = _build_events_with_occurrences_query(
+    "COALESCE(master_oc.occurrence_start_date, master_oc.occurrence_date)",
+    "COALESCE(oc.occurrence_start_date, oc.occurrence_date)",
+)
+_EVENTS_WITH_OCCURRENCE_DATE_QUERY = _build_events_with_occurrences_query(
+    "master_oc.occurrence_date",
+    "oc.occurrence_date",
 )
 
 _LOCATION_QUERY = """\
@@ -239,12 +263,15 @@ class AppleCalendarConnector(BaseConnector):
             start_ts, end_ts, start_tz, bool(all_day)
         )
 
+        # Build day and hour without "%-d"/"%-I": those flags are glibc/BSD
+        # only and raise "Invalid format string" on Windows.
+        day = f"{start_dt:%A, %B} {start_dt.day} {start_dt:%Y}"
         if all_day:
-            date_str = start_dt.strftime("%A, %B %-d %Y (all day)")
+            date_str = f"{day} (all day)"
         else:
-            date_str = start_dt.strftime("%A, %B %-d %Y at %-I:%M %p")
+            date_str = f"{day} at {_clock(start_dt)}"
             if end_dt:
-                date_str += end_dt.strftime(" – %-I:%M %p")
+                date_str += f" – {_clock(end_dt)}"
             if start_tz and start_tz != "_float":
                 date_str += f" ({start_tz})"
 
@@ -291,14 +318,20 @@ class AppleCalendarConnector(BaseConnector):
         occurrence_columns = {
             row[1] for row in conn.execute("PRAGMA table_info(OccurrenceCache)")
         }
-        required = {
+        base_required = {
             "event_id",
             "calendar_id",
-            "occurrence_start_date",
             "occurrence_end_date",
         }
-        if required <= occurrence_columns:
-            return _EVENTS_WITH_OCCURRENCES_QUERY, (0, 1, 0, 1)
+        if base_required <= occurrence_columns:
+            has_start = "occurrence_start_date" in occurrence_columns
+            has_date = "occurrence_date" in occurrence_columns
+            if has_start and has_date:
+                return _EVENTS_WITH_COALESCED_OCCURRENCES_QUERY, (0, 1, 0, 1)
+            if has_start:
+                return _EVENTS_WITH_OCCURRENCES_QUERY, (0, 1, 0, 1)
+            if has_date:
+                return _EVENTS_WITH_OCCURRENCE_DATE_QUERY, (0, 1, 0, 1)
         return _EVENTS_QUERY, (0, 1)
 
     def sync(
@@ -309,6 +342,12 @@ class AppleCalendarConnector(BaseConnector):
     ) -> Iterator[Document]:
         conn = _open_db(self._db_path)
         if conn is None:
+            # An absent database is an empty sync. If the source exists but
+            # cannot be read, SyncEngine must keep its last good checkpoint.
+            if self._db_path.exists():
+                raise sqlite3.OperationalError(
+                    "Apple Calendar database is unavailable."
+                )
             return
 
         now = datetime.now(tz=timezone.utc)
