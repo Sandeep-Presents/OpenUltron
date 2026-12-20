@@ -322,6 +322,10 @@ async def stream_local(
     max_tokens: int = 1024,
 ) -> AsyncIterator[str]:
     """Stream tokens directly from Ollama, bypassing the engine system."""
+    try:
+        num_ctx = int(os.environ.get("ULTRON_NUM_CTX", "8192"))
+    except ValueError:
+        num_ctx = 8192
     payload = {
         "model": model,
         "messages": _to_openai_msgs(messages),
@@ -332,6 +336,7 @@ async def stream_local(
         "options": {
             "temperature": temperature,
             "num_predict": max_tokens,
+            "num_ctx": num_ctx,
         },
     }
     host = _ollama_host()

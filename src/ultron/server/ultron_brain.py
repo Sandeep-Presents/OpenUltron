@@ -534,27 +534,97 @@ def persona(text: str) -> str:
 # The model that answered last and how fast (first word), for the HUD's System card.
 _BRAIN: dict[str, Any] = {"model": "", "ms": 0}
 _STARTED = time.time()
+# Skip repeated connect waits on a dead local OmniRoute port for a short window.
+_OMNIROUTE_DOWN_UNTIL = 0.0
+
+
+def _int_env(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+
+
+def _local_payload(messages: list[dict[str, Any]], *, stream: bool) -> dict[str, Any]:
+    return {
+        "model": LOCAL_MODEL,
+        "messages": [
+            {"role": m["role"], "content": m.get("content") or ""}
+            for m in messages
+            if m.get("role") != "tool"
+        ],
+        "stream": stream,
+        # Qwen3.5 spends 20-30s thinking silently on CPU unless think=False;
+        # native /api/chat also honors num_ctx and num_predict.
+        "think": False,
+        "options": {
+            "num_ctx": _int_env("ULTRON_NUM_CTX", 8192),
+            # Cap at 300 tokens (down from cloud max_tokens=700) to bound CPU
+            # decode latency on qwen3.5:2b; ULTRON_LOCAL_MAX_TOKENS overrides.
+            "num_predict": _int_env("ULTRON_LOCAL_MAX_TOKENS", 300),
+        },
+    }
+
+
+def _skip_dead_omniroute(url: str, headers: dict[str, str]) -> bool:
+    return (
+        not headers
+        and url == f"{OMNIROUTE}/v1/chat/completions"
+        and time.monotonic() < _OMNIROUTE_DOWN_UNTIL
+    )
 
 
 def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
     t = time.time()
     r = httpx.post(
-        f"{LOCAL_URL}/v1/chat/completions",
-        json={
-            "model": LOCAL_MODEL,
-            "messages": [m for m in messages if m.get("role") != "tool"],
-            "max_tokens": 700,
-        },
-        timeout=120,
+        f"{LOCAL_URL}/api/chat",
+        json=_local_payload(messages, stream=False),
+        timeout=httpx.Timeout(120, connect=2.0),
     )
     r.raise_for_status()
     _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
-    return r.json()["choices"][0]["message"]
+    content = (r.json().get("message") or {}).get("content") or ""
+    return {"role": "assistant", "content": content}
+
+
+def _local_stream(messages: list[dict[str, Any]]):
+    """Stream tokens from Ollama's native /api/chat so speech starts fast."""
+    content, t = "", time.time()
+    marked = False
+    with httpx.stream(
+        "POST",
+        f"{LOCAL_URL}/api/chat",
+        json=_local_payload(messages, stream=True),
+        timeout=httpx.Timeout(120, connect=2.0, read=60),
+    ) as r:
+        r.raise_for_status()
+        for line in r.iter_lines():
+            if not line.strip():
+                continue
+            try:
+                chunk = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            delta = (chunk.get("message") or {}).get("content") or ""
+            if delta:
+                if not marked:
+                    _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
+                    marked = True
+                content += delta
+                yield delta
+            if chunk.get("done"):
+                break
+    if not marked:
+        _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
+    return {"role": "assistant", "content": content}
 
 
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     """One non-streamed completion: cloud combo first, local model as backup."""
+    global _OMNIROUTE_DOWN_UNTIL
     url, headers, model = _endpoint(CLOUD_MODEL)
+    if _skip_dead_omniroute(url, headers):
+        return _local(messages)
     body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": 700}
     if not headers:  # OmniRoute; providers differ on reasoning_effort, so only there
         body["reasoning_effort"] = "none"
@@ -562,12 +632,22 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
         body["tools"] = _tools()
     try:
         t = time.time()
-        r = httpx.post(url, json=body, headers=headers, timeout=60)
+        r = httpx.post(
+            url, json=body, headers=headers, timeout=httpx.Timeout(60, connect=2.0)
+        )
         r.raise_for_status()
+        if not headers and url == f"{OMNIROUTE}/v1/chat/completions":
+            _OMNIROUTE_DOWN_UNTIL = 0.0
         data = r.json()
         _BRAIN.update(model=data.get("model", ""), ms=int((time.time() - t) * 1000))
         return data["choices"][0]["message"]
     except Exception as exc:
+        if (
+            not headers
+            and url == f"{OMNIROUTE}/v1/chat/completions"
+            and isinstance(exc, httpx.ConnectError)
+        ):
+            _OMNIROUTE_DOWN_UNTIL = time.monotonic() + 30.0
         logger.warning(
             "Cloud brain failed (%s); using local %s without tools", exc, LOCAL_MODEL
         )
@@ -582,7 +662,10 @@ def _chat_stream(  # -> Generator[str, None, dict]
 ):
     """Streamed completion with tools: yields text deltas, returns the full
     message (content + tool_calls). The combo, then the local model, if it fails first."""
+    global _OMNIROUTE_DOWN_UNTIL
     url, headers, model_id = _endpoint(model)
+    if _skip_dead_omniroute(url, headers):
+        return (yield from _local_stream(messages))
     body = {
         "model": model_id,
         "messages": messages,
@@ -605,9 +688,12 @@ def _chat_stream(  # -> Generator[str, None, dict]
             url,
             json=body,
             headers=headers,
-            timeout=httpx.Timeout(60, read=20),  # a stalled model hands over sooner
+            # a stalled or down model server hands over sooner
+            timeout=httpx.Timeout(60, connect=2.0, read=20),
         ) as r:
             r.raise_for_status()
+            if not headers and url == f"{OMNIROUTE}/v1/chat/completions":
+                _OMNIROUTE_DOWN_UNTIL = 0.0
             for line in r.iter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -649,15 +735,18 @@ def _chat_stream(  # -> Generator[str, None, dict]
         if model != CLOUD_MODEL:
             logger.warning("Brain %s failed (%s); using %s", model, exc, CLOUD_MODEL)
             return (yield from _chat_stream(messages, own_browser, CLOUD_MODEL, effort))
+        if (
+            not headers
+            and url == f"{OMNIROUTE}/v1/chat/completions"
+            and isinstance(exc, httpx.ConnectError)
+        ):
+            _OMNIROUTE_DOWN_UNTIL = time.monotonic() + 30.0
         logger.warning(
             "Cloud brain stream failed (%s); using local %s without tools",
             exc,
             LOCAL_MODEL,
         )
-        msg = _local(messages)
-        if msg.get("content"):
-            yield msg["content"]
-        return msg
+        return (yield from _local_stream(messages))
     return {
         "role": "assistant",
         "content": content,

@@ -175,3 +175,56 @@ async def test_cloud_key_file_is_utf8_with_windows_default_encoding(
 
     assert keys["OPENAI_API_KEY"] == "fake-openai-key"
     assert keys["ANTHROPIC_API_KEY"] == "fake-anthropic-key"
+
+
+@pytest.mark.asyncio
+async def test_stream_local_sets_num_ctx_and_disables_thinking(monkeypatch):
+    import json
+
+    from ultron.server import cloud_router
+
+    captured_payloads = []
+    monkeypatch.delenv("ULTRON_NUM_CTX", raising=False)
+
+    class _FakeResp:
+        def raise_for_status(self):
+            return None
+
+        async def aiter_lines(self):
+            yield json.dumps({"message": {"content": "hello"}, "done": True})
+
+    class _FakeStreamCtx:
+        async def __aenter__(self):
+            return _FakeResp()
+
+        async def __aexit__(self, *args):
+            return False
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, method, url, *, json=None, **kwargs):
+            captured_payloads.append((method, url, json))
+            return _FakeStreamCtx()
+
+    monkeypatch.setattr(cloud_router.httpx, "AsyncClient", _FakeAsyncClient)
+
+    msg = cloud_router.Message(role="user", content="hi")
+    chunks = [chunk async for chunk in cloud_router.stream_local("qwen3.5:2b", [msg])]
+
+    assert chunks == ["hello"]
+    assert captured_payloads[0][0] == "POST"
+    assert captured_payloads[0][1].endswith("/api/chat")
+    assert captured_payloads[0][2]["think"] is False
+    assert captured_payloads[0][2]["options"]["num_ctx"] == 8192
+
+    monkeypatch.setenv("ULTRON_NUM_CTX", "4096")
+    _ = [chunk async for chunk in cloud_router.stream_local("qwen3.5:2b", [msg])]
+    assert captured_payloads[1][2]["options"]["num_ctx"] == 4096
