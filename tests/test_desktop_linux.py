@@ -45,3 +45,25 @@ def test_offline_voice_sends_text_on_stdin(monkeypatch, tmp_path):
     mouth.gen = 0
     mouth._local("-v evil, hello", 0)
     assert out.read_text() == "-v evil, hello"
+
+
+def _fake_bin(dir_, name):
+    exe = dir_ / name
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    return exe
+
+
+def test_finds_omniroute_on_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert ultron_desktop._find_omniroute() is None
+    exe = _fake_bin(tmp_path, "omniroute")
+    assert ultron_desktop._find_omniroute() == str(exe)
+
+
+def test_finds_a_chromium_family_browser(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert ultron_desktop._find_browser() is None
+    _fake_bin(tmp_path, "brave")
+    chromium = _fake_bin(tmp_path, "chromium")
+    assert ultron_desktop._find_browser() == chromium  # earlier in the list wins

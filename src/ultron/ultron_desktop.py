@@ -192,16 +192,19 @@ _ULTRON = (
 )
 
 
+def _find_omniroute() -> Path | str | None:
+    """OmniRoute's launcher: the npm global .cmd on Windows, on PATH elsewhere."""
+    if IS_WIN:
+        return Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
+    return shutil.which("omniroute")
+
+
 def ensure_services() -> None:
     """Start OmniRoute and the Ultron server (hidden) unless already running."""
     global API, HUD, HUD_PORT
     out = open(HOME_DIR / "desktop-services.log", "ab")  # noqa: SIM115 -- lives as long as the children
     if _uses_local_omniroute() and not _port_open(20128):
-        omni = (
-            Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
-            if IS_WIN
-            else shutil.which("omniroute")
-        )
+        omni = _find_omniroute()
         if omni:
             log.info("Starting OmniRoute")
             _CHILDREN.append(
@@ -809,35 +812,41 @@ class Ears:
 
 # -- HUD window + floating widget ------------------------------------------------------------------
 
-EDGE = next(
-    (
-        p
-        for p in (
-            Path(os.environ.get("ProgramFiles(x86)", ""))
-            / "Microsoft/Edge/Application/msedge.exe",
-            Path(os.environ.get("ProgramFiles", ""))
-            / "Microsoft/Edge/Application/msedge.exe",
-        )
-        if p.is_file()
-    ),
-    None,
-) or next(  # Linux: any Chromium-family browser can open the HUD as an app window
-    (
-        Path(p)
-        for n in (
-            "microsoft-edge-stable",
-            "microsoft-edge",
-            "chromium",
-            "chromium-browser",
-            "google-chrome-stable",
-            "google-chrome",
-            "brave-browser",
-            "brave",
-        )
-        if not IS_WIN and (p := shutil.which(n))
-    ),
-    None,
-)
+
+def _find_browser() -> Path | None:
+    """Edge on Windows, else the first Chromium-family browser on PATH."""
+    return next(
+        (
+            p
+            for p in (
+                Path(os.environ.get("ProgramFiles(x86)", ""))
+                / "Microsoft/Edge/Application/msedge.exe",
+                Path(os.environ.get("ProgramFiles", ""))
+                / "Microsoft/Edge/Application/msedge.exe",
+            )
+            if p.is_file()
+        ),
+        None,
+    ) or next(  # Linux: any Chromium-family browser can open the HUD as an app window
+        (
+            Path(p)
+            for n in (
+                "microsoft-edge-stable",
+                "microsoft-edge",
+                "chromium",
+                "chromium-browser",
+                "google-chrome-stable",
+                "google-chrome",
+                "brave-browser",
+                "brave",
+            )
+            if not IS_WIN and (p := shutil.which(n))
+        ),
+        None,
+    )
+
+
+EDGE = _find_browser()
 _HUD_PROC: list[subprocess.Popen] = []  # Linux: the HUD's own browser instance
 
 
