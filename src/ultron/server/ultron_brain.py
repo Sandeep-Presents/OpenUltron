@@ -22,7 +22,7 @@ from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import parseaddr
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -30,6 +30,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ultron.engine.openai_compat_engines import normalize_openai_base_url
+from ultron.server import provider_chain
 from ultron.server.ultron_safety import log_action, recent_actions, redact
 
 logger = logging.getLogger(__name__)
@@ -48,7 +49,7 @@ CLOUD_MODEL = (
 BRAIN_MODEL = os.environ.get("ULTRON_BRAIN_MODEL", CLOUD_MODEL)
 # Any OpenAI-compatible provider instead of OmniRoute: ULTRON_PROVIDER=gemini and its
 # key in ~/.openjarvis/cloud-keys.env (ULTRON_BRAIN_MODEL picks another model).
-# ponytail: one provider at a time; failover across providers is OmniRoute's job (#50).
+# Several names in order ("claude,gemini,nvidia") are tried one after another (#50).
 PROVIDERS = {  # name: (OpenAI-compatible base URL, key name, default model)
     # Defaults checked 2026-12-16; models come and go, so ULTRON_BRAIN_MODEL overrides.
     "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY", "gpt-6-luna"),
@@ -74,9 +75,16 @@ PROVIDERS = {  # name: (OpenAI-compatible base URL, key name, default model)
 }
 
 
+def _provider_names() -> list[str]:
+    """ULTRON_PROVIDER: one name or several in order ("claude,gemini,nvidia")."""
+    names = os.environ.get("ULTRON_PROVIDER", "").lower().replace(" ", "").split(",")
+    return [n for n in dict.fromkeys(names) if n in PROVIDERS]
+
+
 def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
-    """(chat URL, headers, model): OmniRoute, or the provider ULTRON_PROVIDER names."""
-    name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    """(chat URL, headers, model): OmniRoute, or the first provider ULTRON_PROVIDER names."""
+    names = _provider_names()
+    name = names[0] if names else ""
     if name not in PROVIDERS:
         key = os.environ.get("OMNIROUTE_API_KEY", "").strip()
         headers = {"Authorization": f"Bearer {key}"} if key else {}
@@ -89,6 +97,53 @@ def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
     if model == CLOUD_MODEL:  # OmniRoute's combo name means nothing to a provider
         model = default
     return f"{base}/chat/completions", {"Authorization": f"Bearer {key}"}, model
+
+
+class _Target(NamedTuple):
+    provider: str
+    url: str
+    headers: dict[str, str]
+    model: str
+
+
+def _targets(model: str) -> list[_Target]:
+    """Who to ask, in order. Without ULTRON_PROVIDER, or with one name, exactly what
+    _endpoint says. With several, each provider that has a key; ULTRON_BRAIN_MODEL
+    applies to the first only, the others take ULTRON_<NAME>_MODEL or their default."""
+    names = _provider_names()
+    if len(names) < 2:
+        url, headers, model_id = _endpoint(model)
+        return [_Target(names[0] if names else "router", url, headers, model_id)]
+    from ultron.server.cloud_router import _load_keys
+
+    out = []
+    for n in names:
+        base, key_name, default = PROVIDERS[n]
+        key = os.environ.get(key_name) or _load_keys().get(key_name, "")
+        if n == "custom":
+            base = os.environ.get("ULTRON_API_BASE", base).rstrip("/")
+        if not key or not base:
+            continue
+        first = not out
+        chosen = os.environ.get(f"ULTRON_{n.upper()}_MODEL") or default
+        if first and model != CLOUD_MODEL:
+            chosen = model
+        out.append(
+            _Target(
+                n,
+                f"{base}/chat/completions",
+                {"Authorization": f"Bearer {key}"},
+                chosen,
+            )
+        )
+    return out or [_Target("router", *_endpoint(model))]
+
+
+def _usable(targets: list[_Target]) -> list[_Target]:
+    """Targets not cooling down. A lone target is always tried, as before."""
+    if len(targets) < 2:
+        return targets
+    return [t for t in targets if provider_chain.usable(t.provider, t.model)]
 
 
 LOCAL_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
@@ -553,25 +608,32 @@ def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
-    """One non-streamed completion: cloud combo first, local model as backup."""
-    url, headers, model = _endpoint(CLOUD_MODEL)
-    body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": 700}
-    if not headers:  # OmniRoute; providers differ on reasoning_effort, so only there
-        body["reasoning_effort"] = "none"
-    if tools:
-        body["tools"] = _tools()
-    try:
-        t = time.time()
-        r = httpx.post(url, json=body, headers=headers, timeout=60)
-        r.raise_for_status()
-        data = r.json()
-        _BRAIN.update(model=data.get("model", ""), ms=int((time.time() - t) * 1000))
-        return data["choices"][0]["message"]
-    except Exception as exc:
-        logger.warning(
-            "Cloud brain failed (%s); using local %s without tools", exc, LOCAL_MODEL
-        )
-        return _local(messages)
+    """One non-streamed completion: the providers in order, then the local model."""
+    for t in _usable(_targets(CLOUD_MODEL)):
+        body: dict[str, Any] = {
+            "model": t.model,
+            "messages": messages,
+            "max_tokens": 700,
+        }
+        if not t.headers:  # OmniRoute; providers differ on reasoning_effort
+            body["reasoning_effort"] = "none"
+        if tools:
+            body["tools"] = _tools()
+        try:
+            started = time.time()
+            r = httpx.post(t.url, json=body, headers=t.headers, timeout=60)
+            r.raise_for_status()
+            data = r.json()
+            _BRAIN.update(
+                model=data.get("model", ""), ms=int((time.time() - started) * 1000)
+            )
+            provider_chain.succeeded(t.provider)
+            return data["choices"][0]["message"]
+        except Exception as exc:
+            reason = provider_chain.failed(t.provider, t.model, exc)
+            logger.warning("Cloud brain %s failed (%s: %s)", t.provider, reason, exc)
+    logger.warning("No cloud model answered; using local %s without tools", LOCAL_MODEL)
+    return _local(messages)
 
 
 def _chat_stream(  # -> Generator[str, None, dict]
@@ -582,77 +644,83 @@ def _chat_stream(  # -> Generator[str, None, dict]
 ):
     """Streamed completion with tools: yields text deltas, returns the full
     message (content + tool_calls). The combo, then the local model, if it fails first."""
-    url, headers, model_id = _endpoint(model)
-    body = {
-        "model": model_id,
-        "messages": messages,
-        "max_tokens": 2000 if effort else 700,  # thinking counts toward the limit
-        "reasoning_effort": effort or os.environ.get("ULTRON_BRAIN_EFFORT", "none"),
-        "temperature": float(
-            os.environ.get("ULTRON_BRAIN_TEMP", "0.2")
-        ),  # steady tool picks
-        "stream": True,
-        "tools": _tools(own_browser),
-    }
-    if headers:  # a provider directly: some reject reasoning_effort
-        body.pop("reasoning_effort")
-        if "api.openai.com" in url:  # OpenAI's GPT-6 models refuse a temperature
-            body.pop("temperature")
-    content, calls, t = "", {}, time.time()
-    try:
-        with httpx.stream(
-            "POST",
-            url,
-            json=body,
-            headers=headers,
-            timeout=httpx.Timeout(60, read=20),  # a stalled model hands over sooner
-        ) as r:
-            r.raise_for_status()
-            for line in r.iter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                chunk = json.loads(data)
-                if chunk.get("model") == "keepalive":  # OmniRoute's wait-ping
-                    continue
-                if not _BRAIN.get("t") or _BRAIN["t"] != t:  # first chunk
-                    _BRAIN.update(
-                        t=t,
-                        model=chunk.get("model", ""),
-                        ms=int((time.time() - t) * 1000),
-                    )
-                choice = (chunk.get("choices") or [{}])[0]
-                delta = choice.get("delta") or choice.get("message") or {}
-                if delta.get("content"):
-                    content += delta["content"]
-                    yield delta["content"]
-                for tc in delta.get("tool_calls") or []:
-                    slot = calls.setdefault(
-                        tc.get("index", len(calls)),
-                        {
-                            "id": "",
-                            "type": "function",
-                            "function": {"name": "", "arguments": ""},
-                        },
-                    )
-                    fn = tc.get("function") or {}
-                    slot["id"] = tc.get("id") or slot["id"]
-                    slot["function"]["name"] = (
-                        slot["function"]["name"] or fn.get("name") or ""
-                    )
-                    slot["function"]["arguments"] += fn.get("arguments") or ""
-    except Exception as exc:
-        if content or calls:
-            raise
+    for t in _usable(_targets(model)):
+        body = {
+            "model": t.model,
+            "messages": messages,
+            "max_tokens": 2000 if effort else 700,  # thinking counts toward the limit
+            "reasoning_effort": effort or os.environ.get("ULTRON_BRAIN_EFFORT", "none"),
+            "temperature": float(
+                os.environ.get("ULTRON_BRAIN_TEMP", "0.2")
+            ),  # steady tool picks
+            "stream": True,
+            "tools": _tools(own_browser),
+        }
+        if t.headers:  # a provider directly: some reject reasoning_effort
+            body.pop("reasoning_effort")
+            if "api.openai.com" in t.url:  # OpenAI's GPT-6 models refuse a temperature
+                body.pop("temperature")
+        content, calls, started = "", {}, time.time()
+        try:
+            with httpx.stream(
+                "POST",
+                t.url,
+                json=body,
+                headers=t.headers,
+                timeout=httpx.Timeout(60, read=20),  # a stalled model hands over sooner
+            ) as r:
+                if getattr(r, "status_code", 200) >= 400:
+                    r.read()  # so the cool-down can see why
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    chunk = json.loads(data)
+                    if chunk.get("model") == "keepalive":  # OmniRoute's wait-ping
+                        continue
+                    if not _BRAIN.get("t") or _BRAIN["t"] != started:  # first chunk
+                        _BRAIN.update(
+                            t=started,
+                            model=chunk.get("model", ""),
+                            ms=int((time.time() - started) * 1000),
+                        )
+                    choice = (chunk.get("choices") or [{}])[0]
+                    delta = choice.get("delta") or choice.get("message") or {}
+                    if delta.get("content"):
+                        content += delta["content"]
+                        yield delta["content"]
+                    for tc in delta.get("tool_calls") or []:
+                        slot = calls.setdefault(
+                            tc.get("index", len(calls)),
+                            {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            },
+                        )
+                        fn = tc.get("function") or {}
+                        slot["id"] = tc.get("id") or slot["id"]
+                        slot["function"]["name"] = (
+                            slot["function"]["name"] or fn.get("name") or ""
+                        )
+                        slot["function"]["arguments"] += fn.get("arguments") or ""
+        except Exception as exc:
+            if content or calls:
+                raise  # part of a reply is out: a second model must not continue it
+            reason = provider_chain.failed(t.provider, t.model, exc)
+            logger.warning("Brain %s failed (%s: %s)", t.provider, reason, exc)
+            continue
+        provider_chain.succeeded(t.provider)
+        break
+    else:  # every provider failed or is cooling down
         if model != CLOUD_MODEL:
-            logger.warning("Brain %s failed (%s); using %s", model, exc, CLOUD_MODEL)
+            logger.warning("Brain %s failed; using %s", model, CLOUD_MODEL)
             return (yield from _chat_stream(messages, own_browser, CLOUD_MODEL, effort))
         logger.warning(
-            "Cloud brain stream failed (%s); using local %s without tools",
-            exc,
-            LOCAL_MODEL,
+            "Cloud brain stream failed; using local %s without tools", LOCAL_MODEL
         )
         msg = _local(messages)
         if msg.get("content"):
