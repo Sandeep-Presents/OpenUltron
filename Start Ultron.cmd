@@ -1,5 +1,31 @@
 @echo off
-rem Opens Ultron in its own window. Starts the background app first if it is not running
-rem (tray icon near the clock + floating orb; right-click either for options).
+setlocal
+rem Starts Ultron: the tray icon near the clock, the floating orb and the Ultron window.
+rem   Start Ultron.cmd            start (the first time, it asks for your AI key; you can skip)
+rem   Start Ultron.cmd --setup    change your AI, keys and extras
+rem   Start Ultron.cmd --no-start setup and checks only
+rem This window says what is wrong if Ultron can't start, and stays open so you can read it.
+title Ultron
 cd /d "%~dp0"
-start "" ".venv\Scripts\pythonw.exe" -m ultron.ultron_desktop --open
+
+if not exist ".venv\Scripts\python.exe" (
+  echo [X] Ultron isn't installed in this folder yet: the .venv folder is missing.
+  echo.
+  echo     Install it with uv ^(https://docs.astral.sh/uv/^), in this folder:
+  echo       uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser
+  echo       cd frontend
+  echo       npm install
+  echo.
+  pause
+  exit /b 1
+)
+
+".venv\Scripts\python.exe" -m ultron.launcher %*
+if errorlevel 1 (
+  echo.
+  pause
+  exit /b 1
+)
+rem Started: leave the message up for a moment, then close.
+timeout /t 6 >nul
+exit /b 0
