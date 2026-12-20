@@ -143,6 +143,18 @@ class TraceCollector:
         start = getattr(self, "_inference_start_time", event.timestamp)
         data = event.data
         usage = data.get("usage", {})
+        _step_tokens = usage.get("total_tokens", data.get("total_tokens", 0))
+        _step_duration = event.timestamp - start
+        if self._current_steps:
+            _prev = self._current_steps[-1]
+            _prev_tokens = _prev.output.get("tokens", 0)
+            if (
+                _prev.step_type == StepType.GENERATE
+                and abs(_prev_tokens - _step_tokens) <= 1
+                and abs(_prev.duration_seconds - _step_duration) <= 0.05
+            ):
+                return
+
         self._current_steps.append(
             TraceStep(
                 step_type=StepType.GENERATE,
