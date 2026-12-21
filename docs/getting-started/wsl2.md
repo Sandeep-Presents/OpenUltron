@@ -18,7 +18,7 @@ Then open the Ubuntu (or Debian) shell that gets installed.
 ## Install Ultron
 
 ```bash
-curl -fsSL https://codeWithNitish01.github.io/OpenUltron/install.sh | bash
+curl -fsSL https://thisiskurubaran.github.io/OpenEDITH/install.sh | bash
 ```
 
 About 3 minutes. Type `ultron` to start.

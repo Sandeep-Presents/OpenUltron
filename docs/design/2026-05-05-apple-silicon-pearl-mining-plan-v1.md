@@ -1599,7 +1599,7 @@ Session
 | `maturin build` complains about `tikv-jemallocator` | macOS SDK too old | Update macOS / Xcode |
 
 For anything not on this list, capture `~/.openjarvis/logs/mining/` and open
-an issue at https://github.com/codeWithNitish01/OpenUltron/issues.
+an issue at https://github.com/thisiskurubaran/OpenEDITH/issues.
 
 ## What changes in v2 / v3
 

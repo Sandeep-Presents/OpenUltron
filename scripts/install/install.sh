@@ -2,7 +2,7 @@
 # install.sh — Ultron curl-pipe-bash installer.
 #
 # Usage:
-#   curl -fsSL https://codeWithNitish01.github.io/OpenUltron/install.sh | bash
+#   curl -fsSL https://thisiskurubaran.github.io/OpenEDITH/install.sh | bash
 #
 # Flags (only used in tests / power users):
 #   --no-bg-orchestrator   Skip the detached background orchestrator
@@ -13,7 +13,7 @@
 #
 # Environment overrides:
 #   OPENJARVIS_HOME        Install dir (default: $HOME/.openjarvis)
-#   OPENJARVIS_REPO_URL    git repo URL (default: https://github.com/codeWithNitish01/OpenUltron.git)
+#   OPENJARVIS_REPO_URL    git repo URL (default: https://github.com/thisiskurubaran/OpenEDITH.git)
 #   OPENJARVIS_FORCE_WSL   Set 1 to force WSL detection (testing)
 
 set -euo pipefail
@@ -60,13 +60,13 @@ Ultron runs on Windows via WSL2. Two paths:
 
      Open the Ubuntu shell that gets installed, then re-run:
 
-       curl -fsSL https://codeWithNitish01.github.io/OpenUltron/install.sh | bash
+       curl -fsSL https://thisiskurubaran.github.io/OpenEDITH/install.sh | bash
 
   2. Desktop app — download the .exe from the Releases page:
-     https://github.com/codeWithNitish01/OpenUltron/releases
+     https://github.com/thisiskurubaran/OpenEDITH/releases
 
 See the WSL2 install guide for the full walkthrough:
-  https://codeWithNitish01.github.io/OpenUltron/getting-started/wsl2/
+  https://thisiskurubaran.github.io/OpenEDITH/getting-started/wsl2/
 EOF
         exit 1
         ;;
@@ -159,7 +159,7 @@ Two ways forward:
        Arch:          sudo pacman -S $tool
 
   2. Pre-authenticate sudo before piping (caches credentials for 5 min):
-       sudo -v && curl -fsSL https://codeWithNitish01.github.io/OpenUltron/install.sh | bash
+       sudo -v && curl -fsSL https://thisiskurubaran.github.io/OpenEDITH/install.sh | bash
 EOF
         exit 1
     fi
@@ -230,7 +230,7 @@ fi
 # unset, $XDG_DATA_HOME/openjarvis if XDG_DATA_HOME is set). With nothing set
 # the root is ~/.openjarvis, so existing installs are untouched.
 OPENJARVIS_HOME="${OPENJARVIS_HOME:-$HOME/.openjarvis}"
-OPENJARVIS_REPO_URL="${OPENJARVIS_REPO_URL:-https://github.com/codeWithNitish01/OpenUltron.git}"
+OPENJARVIS_REPO_URL="${OPENJARVIS_REPO_URL:-https://github.com/thisiskurubaran/OpenEDITH.git}"
 SRC_DIR="$OPENJARVIS_HOME/src"
 VENV_DIR="$OPENJARVIS_HOME/.venv"
 STATE_DIR="$OPENJARVIS_HOME/.state"
@@ -282,7 +282,7 @@ Help improve Ultron by sharing optional install and usage statistics.
 Data includes installation and feature usage, timings, token counts, error
 categories, environment metadata, and a random installation ID.
 Recipient: the Ultron team's PostHog analytics endpoint.
-Privacy details: https://codeWithNitish01.github.io/OpenUltron/telemetry/
+Privacy details: https://thisiskurubaran.github.io/OpenEDITH/telemetry/
 You can disable sharing later: ultron config set analytics.enabled false
 (then restart the server and reload the app).
 Declining does not change Ultron functionality.

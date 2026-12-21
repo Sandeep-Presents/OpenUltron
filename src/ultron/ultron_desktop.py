@@ -1261,12 +1261,6 @@ class UltronApp:
                 checked=lambda _i: bool(self.pilot),
             ),
             pystray.Menu.SEPARATOR,
-            Item(
-                "Support Ultron",
-                lambda *_: webbrowser.open(
-                    "https://github.com/codeWithNitish01/OpenUltron#support-ultron"
-                ),
-            ),
             Item("Quit Ultron", self.quit),
         )
 

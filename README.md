@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/ultron-banner.png" alt="Open Ultron: the glowing red neural orb next to the word ULTRON" width="820">
+<img src="assets/edith-logo.svg" alt="Open Edith logo: ice-blue smart glasses on a dark tile" width="160">
 
 # Talk to your PC. It answers. Then it does the work.
 
@@ -8,12 +8,10 @@
 
 | 🎙️ **Ask it anything** | 🖱️ **Let it take the mouse** |
 | :---: | :---: |
-| <img src="assets/ultron-demo.gif" alt="The Ultron neural orb reacting to the wake word, listening, thinking and speaking" width="400"> | <img src="assets/pilot-demo.gif" alt="Pilot mode: an AI cursor clicks Calculator's buttons by itself and gets 42, then 56" width="400"> |
 | *"Ultron, what's the weather, and when's my first meeting?"*<br>A spoken answer in a second or two. | *"Ultron, pilot mode. Add 12 and 30."* Then: *"Now multiply 7 by 8."*<br>An AI cursor clicks it all. Nobody touches the mouse. |
 
 **One repo. $0. Windows 10/11. With Voice ID, it answers to you, not the TV.**
 
-[![Stars](https://img.shields.io/github/stars/codeWithNitish01/OpenUltron?style=social)](https://github.com/codeWithNitish01/OpenUltron/stargazers)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6)](#quick-start)
 [![Price](https://img.shields.io/badge/price-%240-brightgreen)](#is-it-really-free)
@@ -83,8 +81,8 @@ If you want AI that works for you and not for a subscription, **a ⭐ is how mor
 You need **Windows 10/11**, [uv](https://docs.astral.sh/uv/getting-started/installation/), [Node.js 22+](https://nodejs.org) and a microphone.
 
 ```bash
-git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd OpenUltron
+git clone https://github.com/thisiskurubaran/OpenEDITH.git
+cd OpenEDITH
 uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser
 cd frontend && npm install && cd ..
 ```
@@ -107,10 +105,6 @@ Pilot looks at up to 8 screens per request. For a long job it stops and asks; sa
 - 🆓 **Any brain you like.** Free NVIDIA Nemotron and OpenRouter models by default, or your own key for Gemini, OpenAI, Claude, GLM, DeepSeek or any OpenAI-compatible service.
 - 📱 **Telegram.** Send a text or a voice note from your phone, get a voice reply back.
 - 🔴 **Looks the part.** A floating orb on your desktop and a full-screen sci-fi HUD. Prefer a face? Say *"humanoid mode"*.
-
-<div align="center">
-<img src="assets/ultron-looks.png" alt="The Ultron HUD: the red neural orb on the left, the humanoid Sentinel hologram on the right" width="820">
-</div>
 
 ---
 
@@ -157,8 +151,8 @@ Full write-up: [SECURITY-ASSESSMENT.md](SECURITY-ASSESSMENT.md). Found a vulnera
 > For a non-interactive / agent-driven setup checklist, see [`docs/getting-started/voice-assistant.md`](docs/getting-started/voice-assistant.md).
 
 ```bash
-git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd OpenUltron
+git clone https://github.com/thisiskurubaran/OpenEDITH.git
+cd OpenEDITH
 uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser --group desktop-native
 cd frontend && npm install && cd ..
 ```
@@ -382,50 +376,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Most wanted: **Pilot on macOS/Linux**, m
 
 ---
 
-<div align="center">
+## Credits
 
-### If you want AI that works for you and not a subscription, give it a ⭐
+> Open Edith is a modified fork of [Open Ultron](https://github.com/codeWithNitish01/OpenUltron) by Nitish, built on [OpenJarvis](https://github.com/open-jarvis/OpenJarvis). Licensed under Apache 2.0.
 
-[![Star History](https://api.star-history.com/svg?repos=codeWithNitish01/OpenUltron&type=Date)](https://star-history.com/#codeWithNitish01/OpenUltron&Date)
-
-</div>
-
----
-
-## Support Ultron
-
-Ultron is free and always will be. If it saves you time, a ⭐ on GitHub helps others find it, and a cup of coffee (or chai, tea, café…) keeps its one human building it.
-
-<div align="center">
-
-| From India · UPI | Outside India · USDT (ERC-20) |
-| :---: | :---: |
-| <img src="assets/donate-upi.png" alt="UPI QR code" width="180"> | <img src="assets/donate-usdt-erc20.png" alt="QR code for the USDT (ERC-20) donation address" width="180"> |
-| Scan with any UPI app · a chai or coffee ☕ | `0x0FCC9898c5b9a3AC2961a05bAcd983405F3Bc584` |
-
-</div>
-
-> **Send only USDT or ETH on the Ethereum network (ERC-20) to the crypto address.** Tokens sent on another network (Tron/TRC-20, BNB Chain/BEP-20, and so on) can't be recovered.
-
-### Early access for supporters
-
-Pilot mode and everything else in this README are free for everyone. Future features may reach supporters first, then turn free for everyone about six weeks later, by itself. Nothing that works today will ever be locked.
-
-1. Support Ultron any way above (or with GitHub Sponsors, coming soon).
-2. Email **ultron.supporters@gmail.com** with the name you'd like on your key and how you supported (the UPI note or the transaction ID).
-3. Paste the key you get back into **Settings → Supporter**.
-
-A one-time chai of $9 / ₹499 or more gets a lifetime key. The key is checked offline: no account, no tracking.
-
-### Hall of fame
-
-The people who keep Ultron going. Supported it? Put your name (or handle) in the UPI note, or say hi in [Discussions](https://github.com/codeWithNitish01/OpenUltron/discussions), and you'll be listed here. Nothing is listed without your OK.
-
-- *Your name could be first.* ✨
-
----
-
-## Credits: OpenJarvis
+### OpenJarvis
 
 Open Ultron would not exist without **[OpenJarvis](https://github.com/open-jarvis/OpenJarvis)**, created and owned by the **[open-jarvis](https://github.com/open-jarvis)** organization and developed at Stanford's **[Hazy Research](https://hazyresearch.stanford.edu/)** and **[Scaling Intelligence Lab](https://scalingintelligence.stanford.edu/)** ([Stanford SAIL](https://ai.stanford.edu/)), as part of the [Intelligence Per Watt](https://www.intelligence-per-watt.ai/) research initiative.
 

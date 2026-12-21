@@ -7,7 +7,7 @@ VENV="$OPENJARVIS_HOME/.venv"
 
 if [[ ! -d "$VENV" ]]; then
     echo "ultron: venv not found at $VENV" >&2
-    echo "Re-run the installer: curl -fsSL https://codeWithNitish01.github.io/OpenUltron/install.sh | bash" >&2
+    echo "Re-run the installer: curl -fsSL https://thisiskurubaran.github.io/OpenEDITH/install.sh | bash" >&2
     exit 1
 fi
 

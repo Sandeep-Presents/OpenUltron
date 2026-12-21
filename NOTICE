@@ -1,6 +1,10 @@
 Ultron (Open Ultron)
 Copyright 2026 Nitish (https://github.com/codeWithNitish01)
 
+Open Edith (https://github.com/thisiskurubaran/OpenEDITH) is a modified
+version of Open Ultron. Open Edith changed the original files; changes are
+recorded in its git history.
+
 This software is a derivative work based on OpenJarvis
 (https://github.com/open-jarvis/OpenJarvis), used under the Apache License,
 Version 2.0. The Apache License and the original copyright notices are retained

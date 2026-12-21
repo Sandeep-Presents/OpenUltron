@@ -2,8 +2,8 @@
 
 Serves the installers at::
 
-    https://codeWithNitish01.github.io/OpenUltron/install.sh   (Linux / macOS / WSL2)
-    https://codeWithNitish01.github.io/OpenUltron/install.ps1  (native Windows)
+    https://thisiskurubaran.github.io/OpenEDITH/install.sh   (Linux / macOS / WSL2)
+    https://thisiskurubaran.github.io/OpenEDITH/install.ps1  (native Windows)
 
 so users have an HTTPS-valid, project-controlled install URL that does not
 depend on the externally-hosted ``openjarvis.ai`` domain — whose TLS config

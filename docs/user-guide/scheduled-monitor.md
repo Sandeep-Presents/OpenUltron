@@ -7,8 +7,8 @@ A persistent operative agent that runs on a cron schedule, maintains state acros
 ### 1. Install and initialize
 
 ```bash
-git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd OpenUltron
+git clone https://github.com/thisiskurubaran/OpenEDITH.git
+cd OpenEDITH
 uv sync --extra dev
 ultron init --preset scheduled-monitor --force
 ```

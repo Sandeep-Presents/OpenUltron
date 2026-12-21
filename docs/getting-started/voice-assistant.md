@@ -27,8 +27,8 @@ This guide provides the official, self-contained setup path for running OpenUltr
 ## 1. Clone the repository
 
 ```bash
-git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd OpenUltron
+git clone https://github.com/thisiskurubaran/OpenEDITH.git
+cd OpenEDITH
 ```
 
 ---

@@ -18,8 +18,8 @@ contribute code to Ultron.
 ### Clone and Install
 
 ```bash
-git clone https://github.com/codeWithNitish01/OpenUltron.git
-cd OpenUltron
+git clone https://github.com/thisiskurubaran/OpenEDITH.git
+cd OpenEDITH
 uv sync --extra dev
 ```
 

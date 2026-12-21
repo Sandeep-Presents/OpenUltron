@@ -1,7 +1,7 @@
 # Linux Install
 
 ```bash
-curl -fsSL https://codeWithNitish01.github.io/OpenUltron/install.sh | bash
+curl -fsSL https://thisiskurubaran.github.io/OpenEDITH/install.sh | bash
 ```
 
 Tested on: Ubuntu 22.04 / 24.04, Fedora 40, Debian 12, Arch.

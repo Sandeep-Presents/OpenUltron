@@ -1,5 +1,11 @@
 # Desktop auto-update
 
+!!! warning "Off in Open Edith"
+    The updater is turned off. `frontend/src-tauri/tauri.conf.json` has no
+    public key and no endpoint, so the app never fetches updates. It stays
+    off until Open Edith has its own signing key and release workflow. The
+    rest of this page describes how it works once that is set up.
+
 The Ultron desktop app ships with [Tauri's updater
 plugin](https://v2.tauri.app/plugin/updater/), which checks for new
 versions on launch and every 30 minutes. When a newer signed build is
@@ -11,7 +17,7 @@ available, the app prompts the user to download and install it.
 on launch / every 30 min
         │
         ▼
-GET https://github.com/codeWithNitish01/OpenUltron/releases/download/desktop-latest/latest.json
+GET https://github.com/thisiskurubaran/OpenEDITH/releases/download/desktop-latest/latest.json
         │
         ▼
 Parse manifest: { "version": "X.Y.Z", "platforms": { ... } }
@@ -102,7 +108,7 @@ builds (where `import.meta.env.VITE_OPENJARVIS_NO_UPDATER` will be
 
 ```bash
 # Download the latest manifest and confirm it parses cleanly
-curl -fsSL https://github.com/codeWithNitish01/OpenUltron/releases/download/desktop-latest/latest.json | jq .
+curl -fsSL https://github.com/thisiskurubaran/OpenEDITH/releases/download/desktop-latest/latest.json | jq .
 
 # Fields:
 #   version       — semver string, must match the tag (without leading "v")

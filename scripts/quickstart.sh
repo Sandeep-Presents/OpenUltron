@@ -6,8 +6,8 @@ set -euo pipefail
 # the backend API server and frontend, then opens the browser.
 #
 # Usage:
-#   git clone https://github.com/codeWithNitish01/OpenUltron.git
-#   cd OpenUltron
+#   git clone https://github.com/thisiskurubaran/OpenEDITH.git
+#   cd OpenEDITH
 #   ./scripts/quickstart.sh
 # ──────────────────────────────────────────────────────────────────────
 

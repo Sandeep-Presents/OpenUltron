@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Open Edith mark: original smart-glasses outline, ice blue on near-black. -->
+  <rect width="512" height="512" rx="96" fill="#05080b"/>
+  <g transform="translate(50 181)" fill="none" stroke="#3dc5ff" stroke-width="9" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M178 52Q206 32 234 52"/>
+    <g transform="translate(0 0)">
+      <path d="M14 22H162L184 46 170 108 140 128H46L14 104 4 46Z" fill="#3dc5ff22"/>
+    </g>
+    <g transform="matrix(-1 0 0 1 412 0)">
+      <path d="M14 22H162L184 46 170 108 140 128H46L14 104 4 46Z" fill="#3dc5ff22"/>
+    </g>
+    <path d="M36 78H150M262 78H376" stroke-width="6" opacity=".8"/>
+  </g>
+</svg>

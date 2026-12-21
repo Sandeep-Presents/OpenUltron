@@ -2740,7 +2740,7 @@ def _detect_hardware() -> HardwareInfo:
 def mine() -> None:
     """Pearl PoUW mining commands.
 
-    See https://codeWithNitish01.github.io/OpenUltron/user-guide/mining/ for the
+    See https://thisiskurubaran.github.io/OpenEDITH/user-guide/mining/ for the
     full guide.
     """
 

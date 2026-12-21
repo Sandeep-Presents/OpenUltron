@@ -72,8 +72,7 @@ performance on physical Windows ARM hardware.
 ## What you need
 
 - Windows 10 1809+ or Windows 11.
-- Python 3.11 – 3.13 (Python 3.14 has no numpy Windows wheels yet —
-  see [#432](https://github.com/codeWithNitish01/OpenUltron/issues/432)).
+- Python 3.11 – 3.13 (Python 3.14 has no numpy Windows wheels yet).
 - `git` on PATH.
 - ~5 GB free disk on `%LOCALAPPDATA%`.
 
@@ -82,7 +81,7 @@ performance on physical Windows ARM hardware.
 In any PowerShell:
 
 ```powershell
-irm https://codeWithNitish01.github.io/OpenUltron/install.ps1 | iex
+irm https://thisiskurubaran.github.io/OpenEDITH/install.ps1 | iex
 ```
 
 The installer will:
@@ -128,7 +127,7 @@ Remove:
 powershell -ExecutionPolicy Bypass -File $srv uninstall
 ```
 
-See [`deploy/windows/README.md`](https://github.com/codeWithNitish01/OpenUltron/blob/main/deploy/windows/README.md)
+See [`deploy/windows/README.md`](https://github.com/thisiskurubaran/OpenEDITH/blob/main/deploy/windows/README.md)
 for the LAN-exposed configuration and the parity table against
 systemd / launchd.
 
