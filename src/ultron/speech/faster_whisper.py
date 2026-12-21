@@ -159,14 +159,18 @@ class FasterWhisperBackend(SpeechBackend):
         )
 
     def health(self) -> bool:
-        """Check if model is loaded or loadable."""
-        try:
-            self._ensure_model()
-            return True
-        except Exception as exc:
-            self._last_error = str(exc)
-            logger.debug("Faster-Whisper health check failed: %s", exc)
+        """Check the backend is usable without loading the model.
+
+        Loading the model here stalls server startup by tens of seconds;
+        if the model itself is missing, transcribe() raises and reports it.
+        """
+        if WhisperModel is None:
+            self._last_error = (
+                "faster-whisper is not installed. "
+                "Install with: uv sync --extra desktop"
+            )
             return False
+        return True
 
     def last_error(self) -> Optional[str]:
         """Return the last model load or transcription error, if any."""

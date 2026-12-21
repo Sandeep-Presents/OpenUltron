@@ -163,14 +163,21 @@ def test_faster_whisper_health_no_model():
         assert "uv sync --extra desktop" in (backend.last_error() or "")
 
 
-def test_faster_whisper_health_captures_load_error():
+def test_faster_whisper_health_does_not_load_model():
+    """health() only checks faster-whisper is importable; a broken model load
+    surfaces at transcribe() time so backend discovery doesn't stall startup."""
+    load_calls = []
     with patch(
         "ultron.speech.faster_whisper.WhisperModel",
         side_effect=RuntimeError("missing cublas64_12.dll"),
+    ), patch.object(
+        FasterWhisperBackend,
+        "_ensure_model",
+        side_effect=lambda: load_calls.append(1),
     ):
         backend = FasterWhisperBackend()
-        assert backend.health() is False
-        assert "missing cublas64_12.dll" in (backend.last_error() or "")
+        assert backend.health() is True
+        assert load_calls == []
 
 
 def test_faster_whisper_supported_formats():

@@ -299,7 +299,6 @@ def _available_memory_gb(hw: HardwareInfo) -> float:
 # Walked in order — first tier where available_gb <= max_ram is chosen.
 # Uses dense Qwen3.5 models at increasing parameter sizes.
 _MODEL_TIERS = [
-    (8, "qwen3.5:2b"),
     (16, "qwen3.5:4b"),
     (32, "qwen3.5:9b"),
     (64, "qwen3.5:27b"),

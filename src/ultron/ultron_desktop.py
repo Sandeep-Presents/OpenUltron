@@ -70,7 +70,7 @@ _STOP = re.compile(
     r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I
 )
 # ponytail: speech-to-text spellings of "Ultron"; add more here if it misses you.
-_ULTRON = r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón)"
+_ULTRON = r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón|london|lundon|ultrun)"
 _WAKE_PREFIX = re.compile(r"^\W*(hey|hi|he|okay|ok)?\W*" + _ULTRON + r"\b\W*", re.I)
 _WAKE_ANY = re.compile(
     r"\b" + _ULTRON + r"\b", re.I
@@ -79,6 +79,22 @@ _STT_HINTS = "Ultron, bug bounty, recon, scope, findings, Telegram, Gmail, calen
 _VIRTUAL = re.compile(
     r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter", re.I
 )
+
+
+def skip_hub_check(model: str) -> bool:
+    """True when the Whisper model is already in the HuggingFace cache, so loading
+    can skip the online revision check that stalls startup for minutes on slow
+    networks. A model not yet cached returns False and downloads normally."""
+    try:
+        from huggingface_hub import try_to_load_from_cache
+
+        refs = Path(os.environ.get("HF_HOME", "~/.cache/huggingface")).expanduser()
+        refs = refs / "hub" / f"models--Systran--faster-whisper-{model}" / "refs" / "main"
+        return refs.exists() and try_to_load_from_cache(
+            f"Systran/faster-whisper-{model}", "model.bin"
+        ) is not None
+    except Exception:
+        return False
 
 
 # -- settings / environment --------------------------------------------------------
@@ -183,6 +199,22 @@ def ensure_services() -> None:
     """Start OmniRoute and the Ultron server (hidden) unless already running."""
     global API, HUD, HUD_PORT
     out = open(HOME_DIR / "desktop-services.log", "ab")  # noqa: SIM115 -- lives as long as the children
+    # Ollama doesn't auto-start on Windows; the offline fallback dies without it.
+    if not _port_open(11434):
+        ollama = (
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
+        )
+        if ollama.exists():
+            log.info("Starting Ollama")
+            _CHILDREN.append(
+                subprocess.Popen(
+                    [str(ollama), "serve"],  # nosemgrep
+                    cwd=Path.home(),
+                    stdout=out,
+                    stderr=out,
+                    creationflags=NOWIN,
+                )
+            )
     if _uses_local_omniroute() and not _port_open(20128):
         omni = Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
         log.info("Starting OmniRoute")
@@ -574,11 +606,21 @@ class Ears:
 
         # No ready-made offline "Ultron" detector exists, so a tiny Whisper model checks the
         # first moment of every burst of speech (~0.3 s on an idle CPU), then base.en hears the rest.
-        wake = WhisperModel("tiny.en", device="cpu", compute_type="int8", cpu_threads=2)
-        stt = WhisperModel(
-            os.environ.get("ULTRON_DESKTOP_STT", "base.en"),
+        # skip_hub_check: once the models are cached, don't ask HuggingFace for the latest
+        # revision on every start — that cost ~1.5 min of startup when the network was slow.
+        wake = WhisperModel(
+            "tiny.en",
             device="cpu",
             compute_type="int8",
+            cpu_threads=2,
+            local_files_only=skip_hub_check("tiny.en"),
+        )
+        stt_name = os.environ.get("ULTRON_DESKTOP_STT", "base.en")
+        stt = WhisperModel(
+            stt_name,
+            device="cpu",
+            compute_type="int8",
+            local_files_only=skip_hub_check(stt_name),
         )
         return wake, stt
 

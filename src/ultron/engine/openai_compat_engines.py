@@ -93,7 +93,7 @@ class OmniRouteEngine(_OpenAICompatibleEngine):
 
     # -- last-resort local fallback -------------------------------------
     # When every model in the combo fails (or OmniRoute is down), answer
-    # from local Ollama (``OMNIROUTE_LOCAL_FALLBACK``, default qwen3.5:2b;
+    # from local Ollama (``OMNIROUTE_LOCAL_FALLBACK``, default qwen3.5:4b;
     # empty disables) instead of erroring. Streams only fall back if no
     # token has been sent yet, so a reply is never spliced from two models.
 
@@ -101,7 +101,7 @@ class OmniRouteEngine(_OpenAICompatibleEngine):
     def _local():
         import os
 
-        model = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b").strip()
+        model = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:4b").strip()
         if not model:
             return None, None
         from ultron.engine.ollama import OllamaEngine
