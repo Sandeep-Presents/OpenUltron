@@ -5,7 +5,7 @@ import { ChevronDown, Crosshair, Eye, History, Mic, MicOff, Send, Settings2, Squ
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, speakNative, stopNative, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
-import { isBargeIn, isPastEcho } from '../lib/echo';
+import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, isOwnerBlob, type Verdict } from '../lib/voiceCheck';
 import { monthStats } from '../lib/supportStats';
 import { shouldAutoStartMic, transcriptStandbyHint } from '../lib/handsFree';
@@ -105,7 +105,6 @@ const NEW_CHAT = /^\W*(ultron\W+)?(start (a )?)?(new|fresh) (conversation|chat)\
 const FOLLOW_UP_MS = 30000; // wake word needed again after 30 s of quiet
 // Saying just one of these while Ultron talks stops it, with no reply.
 const LEARN_VOICE = /\b(learn|train on|record|set up|remember) my voice\b/i;
-const STOP_WORDS = /^\s*(ok(ay)?\s+)?((ultron|ultron)\s+)?(stop|wait|hold on|enough|shut up|quiet|ruko|bas|chup)\b[\s.!,]*(ultron|ultron|please)?[\s.!]*$/i;
 const THRESHOLDS = [0.035, 0.026, 0.018, 0.012, 0.008];
 
 type Ring = { buf: Float32Array; pos: number; rate: number; stop: () => void };
@@ -666,13 +665,11 @@ export function UltronPage() {
       }
       netErrRef.current = 0;
       setHeardLive(live);
-      // Barge-in: stop Ultron when you talk over it, not after your sentence ends:
-      // "stop"/"wait", or 3+ words that are mostly not its own (its voice, misheard,
-      // or the desktop app talking, used to cut it off mid-sentence).
+      // Barge-in: stop words cut it off while thinking or speaking; talking
+      // over it only counts while it is actually speaking. During "thinking"
+      // a late result of the user's own question must not abort the reply.
       const p = phaseRef.current;
-      if ((p === 'speaking' || p === 'thinking') && settingsRef.current.bargeIn) {
-        if (STOP_WORDS.test(live) || isBargeIn(live, spokenRef.current)) bargeRef.current();
-      }
+      if (shouldBargeIn(p, live, spokenRef.current, settingsRef.current.bargeIn)) bargeRef.current();
       window.clearTimeout(timer);
       timer = window.setTimeout(commit, settingsRef.current.pauseMs);
     };
@@ -798,6 +795,11 @@ export function UltronPage() {
     markSpoke(); // keep filtering echo of the cut-off reply
     abortRef.current?.abort();
     abortRef.current = null;
+    // Drop the empty "thinking" reply line if it never got any text (e.g. stopped
+    // while thinking): otherwise its "···" placeholder stays in the transcript.
+    setLog((l) =>
+      l.length && l[l.length - 1].role === 'ultron' && !l[l.length - 1].text ? l.slice(0, -1) : l,
+    );
     if (onPhone()) stopNative();
     else speechSynthesis.cancel();
     try {

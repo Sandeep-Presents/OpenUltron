@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isBargeIn, isPastEcho, tooShortToJudge } from './echo';
+import { isBargeIn, isPastEcho, shouldBargeIn, tooShortToJudge } from './echo';
 
 const SAID = [
   'I started a change to add a restart button in the desktop app and the browser.',
@@ -29,6 +29,29 @@ describe('isBargeIn', () => {
     expect(isBargeIn('started change restart button', NOW)).toBe(false);
     expect(isBargeIn('restart button desktop browser lyrtron', NOW)).toBe(false);
     expect(isBargeIn('hmm so', NOW)).toBe(false);
+  });
+});
+
+describe('shouldBargeIn', () => {
+  const NOW = 'I started a change to add a restart button in the desktop app and the browser.';
+  it('stops for stop words while both thinking and speaking', () => {
+    for (const phase of ['thinking', 'speaking']) {
+      expect(shouldBargeIn(phase, 'stop', NOW, true)).toBe(true);
+      expect(shouldBargeIn(phase, 'Ultron wait.', NOW, true)).toBe(true);
+    }
+  });
+  it('does not react to other speech while thinking', () => {
+    expect(shouldBargeIn('thinking', 'what is the weather today in pune', '', true)).toBe(false);
+  });
+  it('still lets you talk over it while speaking', () => {
+    expect(shouldBargeIn('speaking', 'wait open chrome instead please', NOW, true)).toBe(true);
+    expect(shouldBargeIn('speaking', 'started change restart button', NOW, true)).toBe(false);
+  });
+  it('does nothing when barge-in is off or Ultron is not active', () => {
+    expect(shouldBargeIn('speaking', 'stop', NOW, false)).toBe(false);
+    expect(shouldBargeIn('thinking', 'stop', NOW, false)).toBe(false);
+    expect(shouldBargeIn('listening', 'stop', NOW, true)).toBe(false);
+    expect(shouldBargeIn('idle', 'what is the weather today in pune', NOW, true)).toBe(false);
   });
 });
 
