@@ -180,7 +180,7 @@ Drop `--group desktop-native` if you do not have Rust installed; everything stil
    ollama run qwen3.5:2b "Say hi in five words"
    ```
 
-Want a different local model? Pull it and set `OMNIROUTE_LOCAL_FALLBACK=<model>` (step 5). The same model is used for "what's on my screen" unless you set `ULTRON_VISION_MODEL`.
+Want a different local model? Pull it and set `OMNIROUTE_LOCAL_FALLBACK=<model>` (step 5). The same model is used for "what's on my screen" unless you set `ULTRON_VISION_MODEL`. If small text on a Retina display reads blurred, set `ULTRON_VISION_PX` (longest side of the screenshot in pixels, default 896) and use a larger `ULTRON_VISION_MODEL`.
 
 **Fully offline?** Skip steps 3–4. Ultron answers from Ollama whenever OmniRoute is unreachable. Expect slower replies (≈2–3 s to first word on a mid-range GPU vs. under 1 s on the cloud).
 

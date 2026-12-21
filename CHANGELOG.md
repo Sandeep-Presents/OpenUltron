@@ -32,6 +32,9 @@ relayed by `tailscale serve`. Pairing and unpairing work only on the PC itself.
 both append each exchange to `~/.openjarvis/ultron_history.jsonl`, and the HUD
 opens where you left off. Each line has an id, so a retried upload is stored
 once.
+- Screen reading: `ULTRON_VISION_PX` sets the longest side of the screenshot sent to
+  the vision model (default 896 px, unchanged), so a Retina display can be read
+  sharply by a larger `ULTRON_VISION_MODEL`.
 
 ### Fixed
 

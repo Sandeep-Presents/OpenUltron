@@ -48,6 +48,9 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 LOCAL_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
 VISION_MODEL = os.environ.get("ULTRON_VISION_MODEL", "qwen3.5:2b")
 # Loading the model takes ~17-50 s; kept loaded it answers in ~5 s. It holds
+# Longest side of the screenshot sent to it. The default blurs small text on a
+# Retina display; a bigger model on a bigger GPU reads 1792.
+VISION_PX = int(os.environ.get("ULTRON_VISION_PX", "896"))
 # ~2.7 GB of the GPU's 4 GB while loaded. ponytail: "-1" (always loaded) by
 # default; set ULTRON_VISION_KEEP=30m to free the GPU for games after 30 idle minutes.
 VISION_KEEP: Any = os.environ.get("ULTRON_VISION_KEEP", "-1")
@@ -443,7 +446,7 @@ def read_screen(question: str) -> str:
 
     img = ImageGrab.grab()
     # ponytail: 896 px reads ~5 s warm on a GTX 1650 (1280 px: ~9 s); first use adds model load time.
-    img.thumbnail((896, 896))
+    img.thumbnail((VISION_PX, VISION_PX))
     buf = io.BytesIO()
     img.convert("RGB").save(buf, "JPEG", quality=70)
     r = httpx.post(
