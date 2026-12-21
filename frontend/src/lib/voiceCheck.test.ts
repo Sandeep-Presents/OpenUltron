@@ -6,7 +6,8 @@
  * by tests/test_voice_id.py; here we cover what the window does with the answer.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, isOwnerBlob } from './voiceCheck';
+import { checkNoAudio, checkOwnerPcm, ignoredNote, isOwnerBlob } from './voiceCheck';
+import { shouldShowTranscriptLine } from './hudMic';
 
 const OWNER = { owner: true, short: false };
 
@@ -154,10 +155,11 @@ describe('ignoredNote', () => {
     expect(ignoredNote('yes', { owner: false, short: true })).toContain('type it');
   });
 
-  it('both notes are shown in the transcript, other system lines are not', () => {
+  it('both notes are shown in the transcript, noise ignores are not', () => {
     // The transcript hid the "too short" note, so a refused yes gave no feedback.
-    expect(isIgnoredNote(ignoredNote('yes', { owner: false, short: true }))).toBe(true);
-    expect(isIgnoredNote(ignoredNote('send it', { owner: false, short: false }))).toBe(true);
-    expect(isIgnoredNote('Press Space or tap the core to talk.')).toBe(false);
+    const shown = (text: string) => shouldShowTranscriptLine({ role: 'system', text });
+    expect(shown(ignoredNote('yes', { owner: false, short: true }))).toBe(true);
+    expect(shown(ignoredNote('send it', { owner: false, short: false }))).toBe(true);
+    expect(shown('Ignored “thank you” (sounded like noise).')).toBe(false);
   });
 });

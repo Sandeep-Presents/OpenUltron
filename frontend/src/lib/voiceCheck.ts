@@ -62,7 +62,3 @@ export function ignoredNote(said: string, v: Verdict): string {
     ? `Didn't act on “${said}”: too short to tell it's you. Say a bit more, like “yes, please, Ultron” or “no, cancel that”, or type it.`
     : `Ignored “${said}” (not your voice).`;
 }
-
-/** Is this system line one of ignoredNote's? The transcript hides other system lines. */
-export const isIgnoredNote = (text: string): boolean =>
-  text.startsWith('Didn\'t act on “') || text.endsWith('(not your voice).');

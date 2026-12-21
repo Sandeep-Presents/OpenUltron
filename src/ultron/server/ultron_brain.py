@@ -1965,6 +1965,38 @@ def ultron_reply(req: _ReplyRequest, request: Request) -> dict[str, Any]:
     return {"text": text, "draft_pending": pending}
 
 
+def _stream_error_reply(exc: Exception) -> str:
+    """Return a concise, safe spoken reply when the streaming brain fails."""
+    if isinstance(exc, httpx.ConnectError):
+        return (
+            " Sorry, I can't reach any model right now. "
+            "Start OmniRoute or Ollama, or set a cloud provider key."
+        )
+    if isinstance(exc, httpx.HTTPStatusError):
+        if exc.response.status_code == 404:
+            return (
+                f" Sorry, the fallback model ({LOCAL_MODEL}) isn't installed. "
+                f"Pull it with ollama pull {LOCAL_MODEL}, or start OmniRoute."
+            )
+        # The provider's reason (e.g. Ollama's "model requires more system memory")
+        # goes to the log, not out loud: it can be long or name models and accounts.
+        try:
+            # Redacted: provider bodies can echo the request (keys, messages).
+            why = redact(exc.response.text[:500])
+        except Exception:  # a streamed response that was never read
+            why = ""
+        logger.warning("Model request failed (%s): %s", exc.response.status_code, why)
+        return (
+            " Sorry, the model request failed. "
+            "Check your provider key, OmniRoute, or Ollama."
+        )
+    if isinstance(exc, httpx.HTTPError):
+        return (
+            " Sorry, the model request timed out or failed. Check OmniRoute or Ollama."
+        )
+    return " Sorry, something went wrong there."
+
+
 @ultron_router.post("/v1/ultron/reply/stream")
 def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingResponse:
     """Plain-text stream of the answer, so speech can start on the first sentence.
@@ -2011,10 +2043,10 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
                 elif req.events:
                     yield event_frame(item)
         except Exception as exc:
-            logger.warning("Ultron stream failed: %s", exc)
+            logger.warning("Ultron stream failed: %s", exc, exc_info=True)
             if req.events:
                 yield event_frame({"type": "error"})
-            yield " Sorry, something went wrong there."
+            yield _stream_error_reply(exc)
         finally:
             assistant_tools.remember_said(said)
 

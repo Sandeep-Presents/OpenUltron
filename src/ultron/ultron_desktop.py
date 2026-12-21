@@ -584,8 +584,16 @@ class Ears:
 
     @staticmethod
     def burst_text(wake, audio: np.ndarray) -> str:
+        # Quiet Windows mics (peak ~0.02-0.08) often cause tiny.en to return "";
+        # boost a copy into normal speech range without altering audio for voice_id.
+        clip = np.asarray(audio, dtype=np.float32)
+        peak = float(np.max(np.abs(clip))) if clip.size else 0.0
+        # Below ~3e-3 it's room hiss, not quiet speech: boosting it (with Voice ID
+        # off by default) let tiny.en hear "Ultron" in noise and wake up.
+        if 3e-3 < peak < 0.25:
+            clip = clip * min(0.5 / peak, 12.0)
         segs, _ = wake.transcribe(
-            audio,
+            clip,
             language="en",
             beam_size=1,
             hotwords="Ultron",
