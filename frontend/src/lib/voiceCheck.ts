@@ -22,12 +22,15 @@ const CHECK_TIMEOUT_MS = 2000;
 /** Server voice check of raw 16-bit mono PCM at `rate` Hz. */
 export async function checkOwnerPcm(pcm: Int16Array<ArrayBuffer>, rate: number): Promise<Verdict> {
   try {
-    const r = await fetch(`${hub()}/v1/ultron/voice/check?rate=${rate}`, {
+    const r = await fetch(`${hub()}/v1/ultron/voice/check?rate=${rate}&conv=voice`, {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/octet-stream' }),
       body: pcm,
       signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
     });
+    // A refused clip (e.g. a 192 kHz mic is over the rate cap) isn't a pass: judge it
+    // like no audio, so it still can't answer a pending yes (#81).
+    if (!r.ok && pcm.length) return checkNoAudio();
     const d = await r.json();
     console.info('[ultron] voice check', d.score);
     return { owner: d.owner !== false, short: d.too_short === true };

@@ -141,10 +141,52 @@ PENDING_SECONDS = 120  # a question left unanswered this long is dropped
 _DRAFTS: dict[str, dict[str, Any]] = {}
 
 
-def _confirm_pending() -> bool:
-    """Is some send/post/PC action waiting for a yes right now?"""
+def _confirm_pending(conv: str | None = None) -> bool:
+    """Is a send/post/PC action waiting for a yes in `conv` (any conversation if None)?"""
     now = time.time()
-    return any(now - d.get("ts", now) <= PENDING_SECONDS for d in _DRAFTS.values())
+    drafts = (
+        _DRAFTS.values() if conv is None else [_DRAFTS[conv]] if conv in _DRAFTS else []
+    )
+    return any(now - d.get("ts", now) <= PENDING_SECONDS for d in drafts)
+
+
+OWNER_FRESH_SECONDS = 15  # how long a judged owner match vouches for the answer
+# conversation id -> (ts of the pending draft it vouches for, when the owner was heard)
+_OWNER_MATCH: dict[str, tuple[Any, float]] = {}
+_UNVERIFIED = (
+    " I couldn't confirm that was your voice, so I haven't done it."
+    " Say it again a little longer, or type it."
+)
+
+
+def _unverified_spoken_reply(
+    conv: str, spoken: bool, messages: list[dict[str, Any]]
+) -> bool:
+    """A spoken answer that would run this conversation's pending action, with no
+    owner voice match for that same action just before it: the client skipped the
+    check, timed out or failed open. The window only advises; this is what stops
+    that answer running the action (#81). Declining always goes through."""
+    draft = _DRAFTS.get(conv)
+    if not spoken or not draft or time.time() - draft.get("ts", 0) > PENDING_SECONDS:
+        return False
+    from ultron import voice_id
+
+    last = next(
+        (
+            str(m.get("content") or "")
+            for m in reversed(messages)
+            if m.get("role") == "user"
+        ),
+        "",
+    )
+    # Only what _approved would act on: a yes, or a yes restating a PC action.
+    runs = _YES.match(last) or (
+        draft.get("kind") == "pc" and _restates(last, draft.get("say", ""))
+    )
+    if not voice_id.active() or not runs:
+        return False
+    ts, at = _OWNER_MATCH.pop(conv, (None, 0.0))  # one match vouches for one answer
+    return ts != draft.get("ts") or time.time() - at > OWNER_FRESH_SECONDS
 
 
 _FINAL: dict[str, str] = {}  # conversation id -> private local answer to show as-is
@@ -1885,6 +1927,8 @@ class _ReplyRequest(BaseModel):
     events: bool = False
     # Vision mode: one webcam frame (JPEG data URL) to answer about. Never stored.
     image: str | None = Field(None, max_length=3_000_000)
+    # Heard rather than typed: answering a pending action then needs a voice match.
+    spoken: bool = False
 
 
 # A status frame in the reply stream: ASCII record separator, one JSON line.
@@ -1958,6 +2002,8 @@ def ultron_apps(request: Request, day: str = "today") -> dict[str, Any]:
 @ultron_router.post("/v1/ultron/reply")
 def ultron_reply(req: _ReplyRequest, request: Request) -> dict[str, Any]:
     _check(request, json_body=True)
+    if _unverified_spoken_reply(req.conversation_id, req.spoken, req.messages):
+        return {"text": _UNVERIFIED.strip(), "draft_pending": True}
     text, pending = reply(req.conversation_id, req.messages)
     from ultron.server import assistant_tools
 
@@ -1978,6 +2024,9 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
         from ultron.server import assistant_tools
 
         said = ""  # each sentence is remembered as soon as it's complete
+        if _unverified_spoken_reply(req.conversation_id, req.spoken, req.messages):
+            yield _UNVERIFIED
+            return
         try:
             messages = req.messages
             from ultron.server import vision_mode
@@ -2192,7 +2241,9 @@ async def ultron_voice_learn(request: Request) -> dict[str, Any]:
 
 
 @ultron_router.post("/v1/ultron/voice/check")
-async def ultron_voice_check(request: Request, rate: int = 16000) -> dict[str, Any]:
+async def ultron_voice_check(
+    request: Request, rate: int = 16000, conv: str | None = None
+) -> dict[str, Any]:
     """Is this the owner talking? Body: raw 16-bit mono PCM at `rate` Hz (no decoding,
     so it's fast: the window checks each sentence its browser ears heard)."""
     _check(request)
@@ -2241,7 +2292,7 @@ async def ultron_voice_check(request: Request, rate: int = 16000) -> dict[str, A
     except Exception:  # a broken model must never make Ultron deaf
         logger.warning("Voice check failed", exc_info=True)
         score = None
-    if score is None and _confirm_pending():
+    if score is None and _confirm_pending(conv):
         # A short "yes" can't be told apart from someone else's, and right now a yes
         # sends, posts or runs something: only a voice we could judge may answer (#81).
         logger.info(
@@ -2250,6 +2301,8 @@ async def ultron_voice_check(request: Request, rate: int = 16000) -> dict[str, A
         )
         return {"owner": False, "score": None, "too_short": True}
     owner = score is None or score >= voice_id.THRESHOLD
+    if score is not None and owner and conv in _DRAFTS:
+        _OWNER_MATCH[conv] = (_DRAFTS[conv].get("ts"), time.time())
     logger.info(
         "Voice check %.1f s: score %s, owner %s", len(clip) / voice_id.SR, score, owner
     )
