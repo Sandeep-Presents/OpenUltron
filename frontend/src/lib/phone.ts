@@ -12,6 +12,7 @@
  */
 import { invoke } from '@tauri-apps/api/core';
 import { authHeaders, isTauri } from './api';
+import { copyPcKeys, type Paid, type Provider } from './brain';
 
 export type PhoneLink = {
   address: string; // https://my-pc.tail1234.ts.net (from Settings on the PC)
@@ -19,6 +20,15 @@ export type PhoneLink = {
   cloudBase: string; // OpenAI-compatible endpoint for standalone mode
   cloudKey: string;
   cloudModel: string;
+  standalone: boolean; // chosen in Settings: never use the PC
+  nvidia: string; // free keys, added in the setup screen (lib/brain.ts)
+  openrouter: string;
+  google: string;
+  claude: string;
+  openai: string;
+  paid: Paid | ''; // the one paid AI you switched on, if any
+  off: Provider[]; // free ones you switched off
+  gemmaFirst: boolean;
 };
 
 const LINK = 'ultron.phone';
@@ -29,6 +39,15 @@ const DEFAULTS: PhoneLink = {
   cloudBase: 'https://openrouter.ai/api/v1',
   cloudKey: '',
   cloudModel: 'google/gemini-2.5-flash',
+  standalone: false,
+  nvidia: '',
+  openrouter: '',
+  google: '',
+  claude: '',
+  openai: '',
+  paid: '',
+  off: [],
+  gemmaFirst: false,
 };
 
 export const onPhone = (): boolean => isTauri() && /Android/i.test(navigator.userAgent);
@@ -54,9 +73,9 @@ export const hub = (): string => (onPhone() && synced ? loadLink().address : '')
 /** Is the PC reachable right now? Updates hub(). On sync, uploads queued chat. */
 export async function checkLink(): Promise<boolean> {
   if (!onPhone()) return true;
-  const { address, key } = loadLink();
+  const { address, key, standalone } = loadLink();
   let ok = false;
-  if (address && key) {
+  if (address && key && !standalone) {
     try {
       const r = await fetch(`${address}/v1/ultron/phone`, {
         headers: { 'X-Ultron-Phone': key },
@@ -69,7 +88,7 @@ export async function checkLink(): Promise<boolean> {
   }
   const was = synced;
   synced = ok;
-  if (ok && !was) await flushQueue();
+  if (ok && !was) await Promise.all([flushQueue(), copyPcKeys(address, key)]);
   return ok;
 }
 
@@ -141,4 +160,55 @@ export async function speakNative(text: string, lang: string): Promise<void> {
 
 export function stopNative(): void {
   void invoke('plugin:ultronvoice|stop').catch(() => undefined);
+}
+
+/** The text of a QR code in the camera's picture, or ''. Only the middle square is read. */
+export async function readQr(v: HTMLVideoElement): Promise<string> {
+  const side = Math.min(v.videoWidth, v.videoHeight);
+  if (!side) return '';
+  const n = Math.min(side, 720);
+  const c = document.createElement('canvas');
+  c.width = c.height = n;
+  const g = c.getContext('2d', { willReadFrequently: true })!;
+  g.drawImage(v, (v.videoWidth - side) / 2, (v.videoHeight - side) / 2, side, side, 0, 0, n, n);
+  const px = g.getImageData(0, 0, n, n).data;
+  let gray = '';
+  for (let i = 0; i < px.length; i += 4) gray += String.fromCharCode((px[i] * 77 + px[i + 1] * 150 + px[i + 2] * 29) >> 8);
+  const r = await invoke<{ text?: string }>('plugin:ultronvoice|qr', { gray: btoa(gray), width: n });
+  return r?.text ?? '';
+}
+
+// ------------------------------------------------------------------- cameras
+export type Cam = 'back' | 'front' | 'both';
+
+/** "open the front camera", "use both cameras", "flip the camera", "exit vision": which one, or null. */
+export function cameraCommand(said: string, now: Cam): Cam | 'on' | 'off' | null {
+  const s = said
+    .toLowerCase()
+    .replace(/[^a-z ]/g, ' ')
+    .replace(/\b(ultron|please|the|my|to|mode|now)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (/^(exit|close|stop|end|turn off) (vision|cameras?)$/.test(s)) return 'off';
+  if (/^(flip|switch|change) cameras?$/.test(s)) return now === 'back' ? 'front' : 'back';
+  const m = s.match(/^(?:(?:open|start|turn on|switch|use|show) )?(back|rear|front|selfie|both|dual) cameras?$/);
+  if (m) return /front|selfie/.test(m[1]) ? 'front' : /both|dual/.test(m[1]) ? 'both' : 'back';
+  return /^((open|start|turn on) (vision|camera)|vision)$/.test(s) ? 'on' : null;
+}
+
+type Msg = { role: string; content: string };
+/** Standalone phone: put the camera picture into the last question (OpenAI image format). */
+export function withImage(messages: Msg[], image: string | null): object[] {
+  if (!image || !messages.length) return messages;
+  const last = messages[messages.length - 1];
+  const text =
+    `${last.content}\n\n(This picture is what my phone camera sees right now. Answer from it. Name things exactly, ` +
+    'read any text, and say so if you cannot tell. If two pictures are side by side, they are my back and front cameras.)';
+  return [...messages.slice(0, -1), { role: last.role, content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: image } }] }];
+}
+
+/** A camera that has just opened sends black pictures first. */
+export function isBlack(px: Uint8ClampedArray): boolean {
+  for (let i = 0; i < px.length; i += 4) if (px[i] + px[i + 1] + px[i + 2] > 36) return false;
+  return true;
 }

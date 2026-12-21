@@ -22,6 +22,13 @@ draggable window that stays on top, like a Teams call. Hand, face and body track
 hold up an open palm to make Ultron stop talking. "Exit vision mode" turns the
 camera off.
 
+**Android app** (`android/`). The Ultron HUD on your phone, on its own or linked to
+your PC by QR code. Orb and humanoid looks, voice, and a camera mode with the back
+camera, the front one or both at once. Without the PC it answers with free NVIDIA,
+OpenRouter and Google keys, or offline with Google's Gemma on the phone. Claude and
+OpenAI keys work too, but only after you switch one on and accept that it costs money.
+Tested on an emulator so far; build it yourself, there is no APK yet.
+
 **Phone pairing on the PC** (`src/ultron/phone_link.py`). Settings → Phone →
 **Pair my phone** makes a pairing key in `~/.openjarvis/phone.key`. Requests
 from off the PC are refused on every route unless they carry it, including ones

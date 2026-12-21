@@ -70,3 +70,47 @@ def test_history_dedups_by_id(client):
     got = client.get("/v1/ultron/history", headers=LOCAL).json()["entries"]
     assert [x["text"] for x in got] == ["hi", "Hello sir."]
     assert got[0]["from"] == "phone"
+
+
+def test_ai_keys_go_only_to_the_paired_phone(client, tmp_path, monkeypatch):
+    from ultron.server import cloud_router
+
+    env = tmp_path / "cloud-keys.env"
+    env.write_text(
+        "NVIDIA_API_KEY=nv-1\nOPENROUTER_API_KEY=or-1\nGEMINI_API_KEY=gem-1\n"
+        "ANTHROPIC_API_KEY=cl-1\n"
+        "TELEGRAM_BOT_TOKEN=tg-secret\nGMAIL_APP_PASSWORD=mail-secret\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cloud_router, "_CLOUD_ENV_FILE", env)
+    for ai in ("NVIDIA", "OPENROUTER", "GEMINI", "ANTHROPIC", "OPENAI"):
+        monkeypatch.delenv(f"{ai}_API_KEY", raising=False)
+    for name in ("ULTRON_PROVIDER", "ULTRON_API_BASE"):
+        monkeypatch.delenv(name, raising=False)
+    url = "/v1/ultron/phone/keys"
+
+    assert client.get(url, headers=PHONE).status_code == 403  # not paired
+    key = client.post("/v1/ultron/phone", headers=LOCAL).json()["key"]
+    assert client.get(url, headers=LOCAL).status_code == 403  # a page on this PC
+    good = {**PHONE, "x-ultron-phone": key}
+    assert client.get(url, headers={**good, "x-ultron-phone": "x"}).status_code == 403
+    evil = {**good, "origin": "https://evil.example"}
+    assert client.get(url, headers=evil).status_code == 403
+
+    r = client.get(url, headers=good)
+    free = {"nvidia": "nv-1", "openrouter": "or-1", "google": "gem-1"}
+    assert r.json() == {**free, "claude": "cl-1", "openai": ""}
+    assert r.headers["cache-control"] == "no-store"
+    assert "secret" not in r.text
+
+    # Another provider the PC uses goes along; one that only runs on the PC does not.
+    monkeypatch.setenv("ULTRON_PROVIDER", "deepseek")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-1")
+    other = client.get(url, headers=good).json()["other"]
+    assert other["key"] == "ds-1" and other["base"].startswith("https://")
+    assert other["model"]
+    monkeypatch.setenv("ULTRON_API_BASE", "http://localhost:1234/v1")
+    assert "other" not in client.get(url, headers=good).json()
+
+    client.delete("/v1/ultron/phone", headers=LOCAL)
+    assert client.get(url, headers=good).status_code == 403  # unpaired

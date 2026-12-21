@@ -51,3 +51,23 @@ def test_nvidia_endpoint_maps_omniroute_alias_and_prefix(monkeypatch):
     monkeypatch.setenv("ULTRON_PROVIDER", "openrouter")
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     assert b._endpoint("nvidia/x/y")[2] == "nvidia/x/y"
+
+
+def test_paid_providers_that_refuse_a_temperature_never_get_one(monkeypatch):
+    sent = {}
+
+    def fake_stream(method, url, **kw):
+        sent.update(kw["json"])
+        raise b.httpx.ConnectError("stop here")
+
+    monkeypatch.setattr(b.httpx, "stream", fake_stream)
+    monkeypatch.setattr(b, "_local", lambda *a, **k: {"content": ""}, raising=False)
+    for name, key in (("openai", "OPENAI_API_KEY"), ("claude", "ANTHROPIC_API_KEY")):
+        sent.clear()
+        monkeypatch.setenv("ULTRON_PROVIDER", name)
+        monkeypatch.setenv(key, "test-key")
+        try:
+            list(b._chat_stream([{"role": "user", "content": "hi"}], own_browser=False))
+        except b.httpx.ConnectError:
+            pass
+        assert sent["model"] and "temperature" not in sent

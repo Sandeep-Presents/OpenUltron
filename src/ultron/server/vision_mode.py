@@ -50,7 +50,8 @@ PROMPT = (
     'The user said: "{q}". Answer what they asked from the image, directly. '
     "Name objects and products exactly (brand, model, size, colour, any text "
     "you can read). When asked, estimate amounts and calories, say if food looks "
-    "cooked or raw, and judge what the person is doing with their face, hands or "
+    "cooked or raw, translate text, name plant pests or diseases with the fix, "
+    "and judge what the person is doing with their face, hands or "
     "body (makeup, posture, form) and how to do it better. Say clearly when you "
     "can't tell. Under 120 words, plain text."
 )
